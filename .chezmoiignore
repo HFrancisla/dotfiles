@@ -71,3 +71,6 @@ Desktop.ini
 .ssh/cm-*
 **/*.pem
 **/*.key
+
+# GitHub CLI 认证
+.config/gh/hosts.yml

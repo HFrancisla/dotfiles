@@ -89,6 +89,9 @@ for dest in "$u" "$a"; do
     test "$(stat -c %a "$dest/.ssh/config.d/10-dotfiles.conf")" = 600
     test "$(grep -c 'Include.*10-dotfiles.conf' "$dest/.ssh/config")" = 1
     grep -q '^table_format = psql_unicode$' "$dest/.config/pgcli/config"
+    test "$(stat -c %a "$dest/.config/gh/config.yml")" = 600
+    test "$(yq eval '.aliases.co' "$dest/.config/gh/config.yml")" = 'pr checkout'
+    test ! -e "$dest/.config/gh/hosts.yml"
 done
 test ! -e "$u/.config/hypr"
 test -x "$a/.config/waybar/scripts/gpu-usage.sh"
