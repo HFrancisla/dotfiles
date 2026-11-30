@@ -202,6 +202,7 @@ cp "$tmp/bin/matlab" "$tmp/bin/matlab.exe"
 chmod +x "$tmp/bin/"{matlab,matlab.exe}
 PATH="$tmp/bin:$PATH" zsh -f -c '
     source "$1"
+    [[ "$(alias ur)" == "ur='\''uv run'\''" ]] || exit 1
     alias -s tar >/dev/null
     alias -s tgz >/dev/null
     ! alias -s tar.gz >/dev/null 2>&1
