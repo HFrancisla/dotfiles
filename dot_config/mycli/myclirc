@@ -19,7 +19,7 @@ auto_vertical_output = True
 numeric_alignment = right
 binary_display = hex
 
-pager = pspg --no-mouse
+pager = env PAGER=less pspg --only-for-tables
 enable_pager = True
 
 prompt = '\t \u@\h:\d> '

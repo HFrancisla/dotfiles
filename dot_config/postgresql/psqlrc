@@ -5,8 +5,8 @@
 \pset linestyle unicode
 \pset border 2
 \x auto
--- 使用 PSQL_PAGER，避免 pspg 的 --only-for-tables 回退递归调用自身。
-\setenv PSQL_PAGER 'pspg --no-mouse --only-for-tables'
+-- 表格使用 pspg；非表格回退到 PAGER=less，避免 --only-for-tables 递归调用自身。
+\setenv PSQL_PAGER 'pspg --only-for-tables'
 
 \set PROMPT1 '%n@%M:%/%R%x%# '
 \set PROMPT2 '%R%x  ... > '
