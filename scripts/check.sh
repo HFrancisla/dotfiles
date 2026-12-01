@@ -22,6 +22,32 @@ shellcheck -S warning install*.sh scripts/check.sh dot_config/waybar/scripts/*.s
 for installer in install_arch.sh install_ubuntu_wsl.sh; do
     grep -Eq '^[[:space:]]*shellcheck[[:space:]]*(#.*)?$' "$installer"
 done
+! grep -q 'git-delta' install_arch.sh install_ubuntu_wsl.sh
+! grep -Eq '(^|[[:space:]])delta([[:space:]]|$)' install_arch.sh install_ubuntu_wsl.sh
+grep -q '^uv = "latest"$' dot_config/mise/config.toml
+! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' install_arch.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
+! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
+python3 - <<'PY'
+from pathlib import Path
+
+mise_owned = {"node", "pnpm", "tree-sitter", "lua", "luarocks", "python", "python3", "java", "go", "uv"}
+for installer in ("install_arch.sh", "install_ubuntu_wsl.sh"):
+    text = Path(installer).read_text()
+    assert text.index("\tsetup_mise\n") < text.index("\tsetup_neovim_providers\n")
+    runtime_dirs = text[text.index("setup_runtime_dirs() {"):text.index("setup_mise() {")]
+    for name in ("gdb", "postgresql", "zsh", "mycli", "pgcli", "iredis", "less", "mysql", "redis-cli"):
+        assert f'"$state_dir/{name}"' in runtime_dirs, f"{installer} missing state dir: {name}"
+    assert 'chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,mysql,redis-cli}' in runtime_dirs
+
+    package_region = text[text.index("install_packages() {"):text.index("setup_runtime_dirs() {")]
+    package_tokens = {
+        line.strip()
+        for line in package_region.splitlines()
+        if line.startswith("\t\t") and line.strip() and not line.strip().startswith('"')
+    }
+    overlap = mise_owned & package_tokens
+    assert not overlap, f"{installer} package manager duplicates mise-owned tools: {sorted(overlap)}"
+PY
 for f in dot_zshenv dot_config/zsh/dot_zshrc dot_config/zsh/dot_zprofile; do zsh -n "$f"; done
 while IFS= read -r -d '' f; do luac -p "$f"; done < <(find dot_config -name '*.lua' -print0)
 python3 - <<'PY'
@@ -70,6 +96,30 @@ while i < len(s):
     out.append(c)
     i += 1
 json.loads(''.join(out))
+
+zshrc = pathlib.Path('dot_config/zsh/dot_zshrc').read_text()
+zshenv = pathlib.Path('dot_zshenv').read_text()
+omz_source = zshrc.index('source "$ZSH/oh-my-zsh.sh"')
+hist_size = zshrc.index('HISTSIZE=10000')
+assert hist_size > omz_source, "HISTSIZE must override Oh My Zsh after it loads"
+assert 'export HISTFILE=' not in zshrc
+assert 'export HISTSIZE=' not in zshrc
+assert 'export SAVEHIST=' not in zshrc
+assert 'typeset +x HISTFILE HISTSIZE SAVEHIST' in zshrc
+assert 'HISTFILE="$XDG_STATE_HOME/zsh/history"' in zshrc
+assert 'export LESSHISTFILE="$XDG_STATE_HOME/less/history"' in zshenv
+assert 'export MYSQL_HISTFILE="$XDG_STATE_HOME/mysql/history"' in zshenv
+assert 'export REDISCLI_HISTFILE="$XDG_STATE_HOME/redis-cli/history"' in zshenv
+
+for path in [
+    pathlib.Path('dot_config/zsh/dot_zprofile'),
+    pathlib.Path('dot_config/zsh/dot_zshrc'),
+]:
+    for line in path.read_text().splitlines():
+        assert not line.lstrip().startswith('. /etc/os-release'), f"{path} sources /etc/os-release"
+
+treesitter = pathlib.Path('dot_config/nvim/lua/plugins/treesitter.lua').read_text()
+assert '"norg"' not in treesitter, "unsupported norg parser is still configured"
 PY
 for f in dot_config/eza/theme.yml dot_config/conda/dot_condarc_*; do yq eval '.' "$f" >/dev/null; done
 mise config explain --file dot_config/mise/config.toml >/dev/null
@@ -81,18 +131,37 @@ u="$tmp/home"
 a="$tmp/home-arch"
 for dest in "$u" "$a"; do
     zsh -n "$dest/.config/zsh/alias.zsh"
-    test "$(git config --file "$dest/.config/git/config" user.name)" = 'A # B "quoted" \ path'
-    test "$(git config --file "$dest/.config/git/config" user.email)" = test@example.invalid
-    test "$(git config --file "$dest/.config/git/config" --get-all credential.helper | tail -n 1)" = "cache --timeout=3600"
+    test "$(git config get --file "$dest/.config/git/config" user.name)" = 'A # B "quoted" \ path'
+    test "$(git config get --file "$dest/.config/git/config" user.email)" = test@example.invalid
+    ! git config get --file "$dest/.config/git/config" core.editor >/dev/null
+    test "$(git config get --file "$dest/.config/git/config" core.pager)" = 'diff-so-fancy | less --tabs=4 -RFX'
+    test "$(git config get --file "$dest/.config/git/config" interactive.diffFilter)" = 'diff-so-fancy --patch'
+    test "$(git config get --file "$dest/.config/git/config" --all credential.helper | tail -n 1)" = "cache --timeout=3600"
     test "$(readlink "$dest/.config/pip/pip.conf")" = pip.ini
     test "$(stat -c %a "$dest/.ssh/config")" = 600
     test "$(stat -c %a "$dest/.ssh/config.d/10-dotfiles.conf")" = 600
     test "$(grep -c 'Include.*10-dotfiles.conf' "$dest/.ssh/config")" = 1
     grep -q '^table_format = psql_unicode$' "$dest/.config/pgcli/config"
+    grep -qx 'pager = env PAGER=less pspg --only-for-tables' "$dest/.config/pgcli/config"
+    grep -qx 'pager = env PAGER=less pspg --only-for-tables' "$dest/.config/mycli/myclirc"
+    grep -qx 'history_file = ~/.local/state/mycli/history' "$dest/.config/mycli/myclirc"
+    grep -qx 'log_file = ~/.local/state/mycli/log' "$dest/.config/mycli/myclirc"
+    grep -qx 'history_file = ~/.local/state/pgcli/history' "$dest/.config/pgcli/config"
+    grep -qx 'log_file = ~/.local/state/pgcli/log' "$dest/.config/pgcli/config"
+    grep -qx 'history_location = ~/.local/state/iredis/history' "$dest/.config/iredis/iredisrc"
+    ! grep -Eq '^log_location[[:space:]]*=' "$dest/.config/iredis/iredisrc"
+    ! grep -Eq '^(smart_completion|timing|enable_pager)[[:space:]]*=' "$dest/.config/mycli/myclirc"
+    ! grep -Eq '^(smart_completion|timing|enable_pager)[[:space:]]*=' "$dest/.config/pgcli/config"
+    grep -qx 'theme = 22' "$dest/.config/pspg/pspgconf"
+    grep -qx 'no_mouse = true' "$dest/.config/pspg/pspgconf"
+    ! grep -Eq '^(show_scrollbar|last_row_search|progressive_load_mode|border_type)[[:space:]]*=' "$dest/.config/pspg/pspgconf"
+    ! grep -Eq '^pager[[:space:]]*=' "$dest/.config/iredis/iredisrc"
     test "$(stat -c %a "$dest/.config/gh/config.yml")" = 600
     test "$(yq eval '.aliases.co' "$dest/.config/gh/config.yml")" = 'pr checkout'
     test ! -e "$dest/.config/gh/hosts.yml"
 done
+test "$(VISUAL=nvim EDITOR=nvim GIT_CONFIG_GLOBAL="$u/.config/git/config" GIT_CONFIG_NOSYSTEM=1 git var GIT_EDITOR)" = nvim
+test "$(VISUAL='' EDITOR=nvim GIT_CONFIG_GLOBAL="$u/.config/git/config" GIT_CONFIG_NOSYSTEM=1 git var GIT_EDITOR)" = nvim
 test ! -e "$u/.config/hypr"
 test -x "$a/.config/waybar/scripts/gpu-usage.sh"
 test -f "$a/.config/wallpapers/lock.jpg"
@@ -114,8 +183,10 @@ test "$(grep -c 'Include.*10-dotfiles.conf' "$a/.ssh/config")" = 1
 python3 - "$tmp/rendered.toml" "$u/.config/starship/starship.toml" <<'PY'
 import sys, tomllib
 with open(sys.argv[1], 'rb') as f:
-    data = tomllib.load(f)['data']
+    config = tomllib.load(f)
+data = config['data']
 assert data['name'] == 'A # B "quoted" \\ path'
+assert config['diff']['pager'] == 'diff-so-fancy | less --tabs=4 -RFX'
 with open(sys.argv[2], 'rb') as f: tomllib.load(f)
 PY
 STARSHIP_CONFIG="$u/.config/starship/starship.toml" all_proxy=socks5h://127.0.0.1:7890 starship prompt --right | grep -q 'socks5h://127.0.0.1:7890'
@@ -124,7 +195,131 @@ grep -q '^serveraliveinterval 60$' <<<"$ssh_effective"
 grep -q '^serveralivecountmax 3$' <<<"$ssh_effective"
 grep -q '^controlmaster auto$' <<<"$ssh_effective"
 
-echo '[3] GPU counters and fallback'
+echo '[3] database pager behavior'
+mkdir -p "$u/.local/state/"{mycli,pgcli,iredis}
+mycli_python=$(head -1 "$(command -v mycli)" | sed 's/^#!//')
+HOME="$u" PAGER=less LESS=-R "$mycli_python" - "$u/.config/mycli/myclirc" <<'PY'
+import os
+import sys
+
+from mycli.client import MyCli
+
+client = MyCli(myclirc=sys.argv[1])
+main = client.config["main"]
+assert main["smart_completion"] == "True"
+assert main["timing"] == "True"
+assert main["enable_pager"] == "True"
+assert main["numeric_alignment"] == "right"
+assert main["binary_display"] == "hex"
+assert main["multi_line"] == "True"
+assert main["destructive_warning"] == "True"
+assert main["table_format"] == "psql_unicode"
+assert main["auto_vertical_output"] == "True"
+assert main["keyword_casing"] == "upper"
+assert main["syntax_style"] == "native"
+assert main["history_file"] == "~/.local/state/mycli/history"
+assert main["log_file"] == "~/.local/state/mycli/log"
+assert client.config["colors"]["completion-menu.completion"] == "bg:#008888 #ffffff"
+assert client.config["colors"]["bottom-toolbar"] == "bg:#3a3a5c #c0c0d0"
+client.configure_pager()
+assert os.environ["PAGER"] == "env PAGER=less pspg --only-for-tables"
+assert os.environ["LESS"] == "-R"
+PY
+
+pgcli_python=$(head -1 "$(command -v pgcli)" | sed 's/^#!//')
+HOME="$u" PAGER=less LESS=-R "$pgcli_python" - "$u/.config/pgcli/config" "$tmp" <<'PY'
+import os
+import pathlib
+import sys
+
+from pgcli.main import PGCli, OutputSettings, format_output
+
+config_path, out_dir = sys.argv[1:3]
+client = PGCli(pgclirc_file=config_path)
+assert os.environ["PAGER"] == "env PAGER=less pspg --only-for-tables"
+assert os.environ["LESS"] == "-R"
+assert client.config["main"]["smart_completion"] == "True"
+assert client.config["main"]["timing"] == "True"
+assert client.config["main"]["enable_pager"] == "True"
+assert client.config["main"]["auto_retry_closed_connection"] == "True"
+assert client.config["main"]["multi_line"] == "True"
+assert client.config["main"]["table_format"] == "psql_unicode"
+assert client.config["main"]["auto_expand"] == "True"
+assert client.config["main"]["keyword_casing"] == "upper"
+assert client.config["main"]["syntax_style"] == "native"
+assert client.config["main"]["row_limit"] == "1000"
+assert client.config["main"]["max_field_width"] == "500"
+assert client.config["main"]["history_file"] == "~/.local/state/pgcli/history"
+assert client.config["main"]["log_file"] == "~/.local/state/pgcli/log"
+assert client.config["colors"]["completion-menu.completion"] == "bg:#008888 #ffffff"
+assert client.config["colors"]["bottom-toolbar"] == "bg:#3a3a5c #c0c0d0"
+
+normal = OutputSettings(
+    table_format=client.table_format,
+    missingval=client.null_string,
+    max_width=80,
+    max_field_width=client.max_field_width,
+)
+vertical = normal._replace(expanded=True)
+
+table = "\n".join(
+    format_output(None, [(1, "Alice"), (2, "Bob")], ["id", "name"], None, normal)
+)
+long_text = "plan-" + ("x" * 180)
+expanded = "\n".join(
+    format_output(None, [(long_text,)], ["EXPLAIN"], None, vertical)
+)
+
+pathlib.Path(out_dir, "pgcli-table.txt").write_text(table + "\n")
+pathlib.Path(out_dir, "pgcli-vertical.txt").write_text(expanded + "\n")
+pathlib.Path(out_dir, "plain-text.txt").write_text(
+    "ordinary long prose output that is not a table and should fall back to less\n"
+)
+PY
+
+cat >"$tmp/bin/pager-fallback" <<'SH'
+#!/bin/sh
+printf 'fallback\n' >>"$PAGER_MARKER"
+cat
+SH
+chmod +x "$tmp/bin/pager-fallback"
+
+: >"$tmp/table.marker"
+printf q | timeout 3 script -qfec \
+    "PAGER_MARKER='$tmp/table.marker' PAGER='$tmp/bin/pager-fallback' PSPG_CONF='$u/.config/pspg/pspgconf' TERM=xterm pspg --only-for-tables '$tmp/pgcli-table.txt'" \
+    /dev/null >/dev/null 2>&1 || true
+test ! -s "$tmp/table.marker"
+
+: >"$tmp/vertical.marker"
+printf q | timeout 3 script -qfec \
+    "PAGER_MARKER='$tmp/vertical.marker' PAGER='$tmp/bin/pager-fallback' PSPG_CONF='$u/.config/pspg/pspgconf' TERM=xterm pspg --only-for-tables '$tmp/pgcli-vertical.txt'" \
+    /dev/null >/dev/null 2>&1 || true
+test ! -s "$tmp/vertical.marker"
+
+: >"$tmp/text.marker"
+PAGER_MARKER="$tmp/text.marker" PAGER="$tmp/bin/pager-fallback" PSPG_CONF="$u/.config/pspg/pspgconf" TERM=xterm \
+    pspg --only-for-tables "$tmp/plain-text.txt" >/dev/null 2>&1
+grep -qx fallback "$tmp/text.marker"
+
+iredis_python=$(head -1 "$(command -v iredis)" | sed 's/^#!//')
+HOME="$u" PAGER=less LESS=-R "$iredis_python" - "$u/.config/iredis/iredisrc" <<'PY'
+import os
+import sys
+
+import iredis.config as config_module
+from iredis.client import Client
+
+config_module.load_config_files(sys.argv[1])
+assert not config_module.config.pager
+assert config_module.config.history_location == "~/.local/state/iredis/history"
+assert not config_module.config.log_location
+client = object.__new__(Client)
+Client.set_default_pager(client, config_module.config)
+assert os.environ["PAGER"] == "less"
+assert os.environ["LESS"] == "-R"
+PY
+
+echo '[4] GPU counters and fallback'
 cat >"$tmp/bin/nvidia-smi" <<'SH'
 #!/bin/sh
 printf '%s\n' "$GPU_MOCK"
@@ -149,9 +344,12 @@ printf '0x8086\n' >"$tmp/drm/card1/device/vendor"
 printf '42\n' >"$tmp/drm/card1/device/gpu_busy_percent"
 test "$(PATH="$tmp/bin:$PATH" GPU_MOCK=N/A "$gpu")" = '42%'
 
-echo '[4] Zsh PATH, aliases, proxy and Git workflow'
+echo '[5] Zsh PATH, history, aliases, proxy and Git workflow'
 zsh -f -c '
   source "$1"
+  [[ "$LESSHISTFILE" == "$XDG_STATE_HOME/less/history" ]] || exit 1
+  [[ "$MYSQL_HISTFILE" == "$XDG_STATE_HOME/mysql/history" ]] || exit 1
+  [[ "$REDISCLI_HISTFILE" == "$XDG_STATE_HOME/redis-cli/history" ]] || exit 1
   first=$PATH
   source "$1"
   [[ "$PATH" == "$first" ]] || { print -u2 "PATH not idempotent"; exit 1; }
@@ -167,6 +365,32 @@ env -u ZDOTDIR HOME="$tmp/zhome" zsh -c '
     unset DOTFILES_ENV_LOADED
     zsh -c "test \"\$DOTFILES_ENV_LOADED\" = 1"
 '
+
+# Simulate Oh My Zsh's history floor and verify our final policy wins without exporting shell-only state.
+mkdir -p "$tmp/zhome-history/.oh-my-zsh"
+cat >"$tmp/zhome-history/.oh-my-zsh/oh-my-zsh.sh" <<'SH'
+(( HISTSIZE < 50000 )) && HISTSIZE=50000
+(( SAVEHIST < 10000 )) && SAVEHIST=10000
+setopt HIST_IGNORE_DUPS
+setopt SHARE_HISTORY
+SH
+env -u NAME -u VERSION -u ID -u ID_LIKE -u PRETTY_NAME -u VERSION_ID \
+    HISTFILE=/tmp/inherited-history HISTSIZE=123 SAVEHIST=456 \
+    HOME="$tmp/zhome-history" XDG_STATE_HOME="$tmp/zhome-history/.local/state" PATH=/usr/bin:/bin XDG_VTNR=0 \
+    /usr/bin/zsh -dfi -c '
+        mkdir -p "$XDG_STATE_HOME/zsh"
+        source "$1"
+        source "$2"
+        [[ "$HISTFILE" == "$XDG_STATE_HOME/zsh/history" ]] || exit 1
+        [[ "$HISTSIZE" == 10000 && "$SAVEHIST" == 10000 ]] || exit 1
+        [[ -o HIST_IGNORE_DUPS && -o HIST_IGNORE_ALL_DUPS && -o HIST_REDUCE_BLANKS && -o SHARE_HISTORY ]] || exit 1
+        [[ -z "${NAME+x}${VERSION+x}${ID+x}${ID_LIKE+x}${PRETTY_NAME+x}${VERSION_ID+x}" ]] || exit 1
+        ! export -p | grep -Eq " (HISTFILE|HISTSIZE|SAVEHIST)="
+        print -s -- xdg-history-probe
+        fc -W "$HISTFILE"
+        grep -q xdg-history-probe "$HISTFILE"
+    ' _ "$u/.config/zsh/.zprofile" "$u/.config/zsh/.zshrc"
+
 awk '/^proxy\(\) {/{copy=1} /^conda-mirror\(\) {/{copy=0} copy' dot_config/zsh/dot_zshrc >"$tmp/proxy.zsh"
 # Synthetic WSL + NAT/mirrored, regardless of the host running this test.
 cat >"$tmp/bin/grep" <<'SH'
@@ -254,7 +478,7 @@ setsid --wait zsh -f -c '
     [[ "$(whence -w gnuke)" == "gnuke: function" ]] || exit 1
 ' _ "$u/.config/zsh/alias.zsh" "$tmp/repo" "$tmp/producer"
 
-echo '[5] Neovim, GDB and tmux configuration'
+echo '[6] Neovim, GDB and tmux configuration'
 cat >"$tmp/nvim-check.lua" <<'LUA'
 dofile(vim.env.DOTFILES_AUTOCMDS)
 vim.api.nvim_exec_autocmds("BufEnter", {})

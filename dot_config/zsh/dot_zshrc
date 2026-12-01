@@ -36,14 +36,7 @@ plugins=(
     zsh-shift-select
 )
 
-if [ -f /etc/os-release ]; then
-    . /etc/os-release
-    OS_ID=$ID
-else
-    OS_ID="unknown"
-fi
-
-if [ "$OS_ID" = "arch" ]; then
+if command grep -qx 'ID=arch' /etc/os-release 2>/dev/null; then
     ZSH_COMPLETIONS_DIR="/usr/share/zsh/plugins/zsh-completions/src"
     ZSH_AUTOSUGGESTIONS_FILE="/usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh"
     ZSH_SYNTAX_HIGHLIGHTING_FILE="/usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"
@@ -59,21 +52,23 @@ fpath=(
     $fpath
 )
 
-# 历史
-export HISTFILE="$HOME/.zsh_history"
-export HISTSIZE=10000
-export SAVEHIST=10000
-setopt HIST_IGNORE_DUPS
-setopt HIST_IGNORE_ALL_DUPS
-setopt HIST_REDUCE_BLANKS
-setopt SHARE_HISTORY
-
+# Oh My Zsh 初始化参数。
 CASE_SENSITIVE="true"
 HIST_STAMPS="yyyy-mm-dd"
 
 if [ -f "$ZSH/oh-my-zsh.sh" ]; then
     source "$ZSH/oh-my-zsh.sh"
 fi
+
+# OMZ 会调整 HISTSIZE/SAVEHIST；在加载后写入最终历史策略。
+HISTFILE="$XDG_STATE_HOME/zsh/history"
+HISTSIZE=10000
+SAVEHIST=10000
+typeset +x HISTFILE HISTSIZE SAVEHIST
+setopt HIST_IGNORE_DUPS
+setopt HIST_IGNORE_ALL_DUPS
+setopt HIST_REDUCE_BLANKS
+setopt SHARE_HISTORY
 
 if [ -f "$ZSH_AUTOSUGGESTIONS_FILE" ]; then
     source "$ZSH_AUTOSUGGESTIONS_FILE"

@@ -1,11 +1,7 @@
 # ~/.config/zsh/.zprofile
 
-# 仅 Arch 桌面在 tty1 自动进入 Hyprland；Ubuntu/WSL 等环境不会误启动。
-if [ -r /etc/os-release ]; then
-    . /etc/os-release
-fi
-
-if [ "${ID:-}" = "arch" ] &&
+# 仅 Arch 桌面在 tty1 自动进入 Hyprland；不 source os-release，避免污染 shell 变量。
+if command grep -qx 'ID=arch' /etc/os-release 2>/dev/null &&
    command -v start-hyprland >/dev/null 2>&1 &&
    [ -z "${WAYLAND_DISPLAY:-}" ] &&
    [ "${XDG_VTNR:-0}" -eq 1 ]; then

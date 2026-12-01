@@ -139,9 +139,7 @@ install_packages() {
 		dasel
 		xmlstarlet
 		diff-so-fancy
-		git-delta
 		sqlite
-		uv
 		dive
 		trivy
 	)
@@ -220,7 +218,19 @@ setup_hyprland_local_lua() {
 setup_runtime_dirs() {
 	step "准备运行时目录"
 
-	mkdir -p "$HOME/.local/state/gdb" "$HOME/.local/state/postgresql" "$HOME/.ssh"
+	local state_dir="$HOME/.local/state"
+	mkdir -p \
+		"$state_dir/gdb" \
+		"$state_dir/postgresql" \
+		"$state_dir/zsh" \
+		"$state_dir/mycli" \
+		"$state_dir/pgcli" \
+		"$state_dir/iredis" \
+		"$state_dir/less" \
+		"$state_dir/mysql" \
+		"$state_dir/redis-cli" \
+		"$HOME/.ssh"
+	chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,mysql,redis-cli}
 	chmod 700 "$HOME/.ssh"
 
 	success "运行时目录已就绪"
@@ -584,7 +594,7 @@ post_install_check() {
 		starship fastfetch btop htop btm fzf
 		eza zoxide fd bat rg sd
 		dust duf procs gping tldr
-		diff-so-fancy delta yazi lazygit serpl jq yq dasel xmlstarlet gh
+		diff-so-fancy yazi lazygit serpl jq yq dasel xmlstarlet gh
 		gdu ncdu bandwhich trip mtr progress
 		clang luarocks sqlite3 uv dive trivy shellcheck
 		ffmpeg pdftotext glow pandoc dos2unix pv less unzip

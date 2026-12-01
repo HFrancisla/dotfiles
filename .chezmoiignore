@@ -18,15 +18,23 @@ install*.sh
 # Shell 状态
 .config/zsh/.zsh_history
 .zsh_history
+.local/state/zsh/
 .config/zsh/.zcompdump*
 .zcompdump*
 
 # 数据库客户端状态
 .local/state/postgresql/
+.local/state/mycli/
+.local/state/pgcli/
+.local/state/iredis/
+.local/state/less/
+.local/state/mysql/
+.local/state/redis-cli/
 .psql_history*
 .mysql_history
 .mycli-history
 .mycli.log
+.lesshst
 .rediscli_history
 .iredis_history
 

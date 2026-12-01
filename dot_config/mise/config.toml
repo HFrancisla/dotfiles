@@ -7,6 +7,7 @@ go = "latest"
 
 pnpm = "latest"
 tree-sitter = "latest"
+uv = "latest"
 "npm:neovim" = "latest"
 "npm:@mermaid-js/mermaid-cli" = "latest"
 

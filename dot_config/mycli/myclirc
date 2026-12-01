@@ -1,64 +1,30 @@
 # vi: ft=dosini
 
 [main]
-smart_completion = True
-min_completion_trigger = 1
-wider_completion_menu = False
-prefetch_schemas_mode = always
-
 multi_line = True
 
 destructive_warning = True
 destructive_keywords = DROP SHUTDOWN DELETE TRUNCATE ALTER UPDATE
 
-timing = True
 null_string = ⟨NULL⟩
 table_format = psql_unicode
-redirect_format = csv
 auto_vertical_output = True
-numeric_alignment = right
-binary_display = hex
 
 pager = env PAGER=less pspg --only-for-tables
-enable_pager = True
 
-prompt = '\t \u@\h:\d> '
+history_file = ~/.local/state/mycli/history
+log_file = ~/.local/state/mycli/log
+
 prompt_continuation = '-> '
 
-history_file = ~/.mycli-history
 keyword_casing = upper
 show_warnings = True
-less_chatty = False
-show_favorite_query = True
-beep_after_seconds = 0
 syntax_style = native
-key_bindings = emacs
-log_file = ~/.mycli.log
-log_level = INFO
 
 [colors]
-completion-menu.completion.current = 'bg:#ffffff #000000'
-completion-menu.completion = 'bg:#008888 #ffffff'
-completion-menu.meta.completion.current = 'bg:#44aaaa #000000'
-completion-menu.meta.completion = 'bg:#448888 #ffffff'
-completion-menu.multi-column-meta = 'bg:#aaffff #000000'
-scrollbar.arrow = 'bg:#003333'
-scrollbar = 'bg:#00aaaa'
-selected = '#ffffff bg:#6666aa'
-search = '#ffffff bg:#4444aa'
-search.current = '#ffffff bg:#44aa44'
 bottom-toolbar = 'bg:#3a3a5c #c0c0d0'
 bottom-toolbar.off = 'bg:#3a3a5c #7c7c9c'
 bottom-toolbar.on = 'bg:#3a3a5c #b2e0df bold'
-search-toolbar = 'noinherit bold'
-search-toolbar.text = 'nobold'
-system-toolbar = 'noinherit bold'
-arg-toolbar = 'noinherit bold'
-arg-toolbar.text = 'nobold'
-output.header = '#00ff5f bold'
-output.odd-row = ''
-output.even-row = ''
-output.null = '#808080'
 prompt = '#c678dd'
 
 [favorite_queries]

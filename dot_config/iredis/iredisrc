@@ -8,7 +8,9 @@ raw = False
 decode = utf-8
 
 enable_pager = True
-pager = less -SRXF
+# 继承全局 PAGER=less 与 LESS=-R，长文本保持软换行。
+
+history_location = ~/.local/state/iredis/history
 
 prompt = {host}:{port}[{db}]>
 rainbow = False
