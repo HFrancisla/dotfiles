@@ -3,8 +3,8 @@
 
 set -Eeuo pipefail
 
-if ((BASH_VERSINFO[0] < 4)); then
-	echo -e "\033[0;31m[ERROR]\033[0m 此脚本需要 Bash 4.0+，当前版本: $BASH_VERSION" >&2
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+	echo -e "\033[0;31m[ERROR]\033[0m 此脚本需要 Bash 4.4+，当前版本: $BASH_VERSION" >&2
 	exit 1
 fi
 
@@ -54,8 +54,15 @@ install_prerequisites() {
 	info "同步软件源并升级系统..."
 	sudo pacman -Syu --noconfirm
 
-	local missing=()
-	for pkg in git curl zsh base-devel gnupg bind strace ltrace bpftrace bcc-tools bubblewrap less unzip; do
+	# 显式声明 mise 编译 Lua 所需的系统库；Arch 的开发头文件随库一起提供。
+	local prerequisites=(
+		git curl zsh base-devel
+		readline ncurses pkgconf
+		gnupg bind iproute2 openssh
+		strace ltrace bpftrace bcc-tools bubblewrap less unzip
+	)
+	local missing=() pkg
+	for pkg in "${prerequisites[@]}"; do
 		if ! pacman -Qi "$pkg" &>/dev/null; then
 			missing+=("$pkg")
 		fi
@@ -244,9 +251,6 @@ setup_mise() {
 		return 1
 	fi
 
-	# 激活 mise 到当前 bootstrap Bash 进程。
-	eval "$(mise activate bash)"
-
 	# 全局配置只有静态 tools/settings，不需要 trust；直接安装所有配置工具。
 	info "安装 mise 配置的运行时和 CLI 工具..."
 	if ! MISE_NODE_VERIFY=true MISE_NODE_GPG_VERIFY=true mise install --yes; then
@@ -254,6 +258,10 @@ setup_mise() {
 		return 1
 	fi
 	mise reshim
+	# 非交互式 Bash 不依赖 PROMPT_COMMAND；安装后一次性加载实际工具环境。
+	local mise_env
+	mise_env=$(mise env -s bash)
+	eval "$mise_env"
 	# mise 自带 LuaRocks，校验其解释器版本，避免系统 LuaRocks 指向其他 Lua。
 	if [[ "$(mise exec -- lua -e 'print(_VERSION)')" != "Lua 5.1" ]] ||
 	   [[ "$(mise exec -- luarocks config lua_version)" != "5.1" ]]; then
@@ -269,13 +277,20 @@ install_rustup() {
 
 	local CARGO_ENV="$HOME/.cargo/env"
 
-	if command -v rustup &>/dev/null || [ -f "$CARGO_ENV" ]; then
+	if [ -f "$CARGO_ENV" ]; then
+		# shellcheck source=/dev/null
+		source "$CARGO_ENV"
+	fi
+
+	if command -v rustup &>/dev/null; then
 		info "Rustup 已安装"
 	else
 		info "正在安装 Rustup (使用 USTC 镜像加速)..."
 		export RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static
 		export RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup
-		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+		local installer
+		installer=$(curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs)
+		sh -s -- -y --no-modify-path <<<"$installer"
 		success "Rustup 安装完成"
 	fi
 
@@ -284,10 +299,12 @@ install_rustup() {
 		source "$CARGO_ENV"
 	fi
 
-	if command -v rustup &>/dev/null; then
-		info "确保核心组件已安装 (clippy, rust-analyzer)..."
-		rustup component add clippy rust-analyzer
+	if ! command -v rustup &>/dev/null; then
+		error "Rustup 安装后仍不可用"
+		return 1
 	fi
+	info "确保核心组件已安装 (clippy, rust-analyzer)..."
+	rustup component add clippy rust-analyzer
 }
 
 setup_neovim_providers() {
@@ -313,7 +330,7 @@ setup_neovim_providers() {
 install_oh_my_zsh() {
 	step "检查 Oh My Zsh"
 
-	local OMZ_DIR="${ZSH:-$HOME/.oh-my-zsh}"
+	local OMZ_DIR="$HOME/.oh-my-zsh"
 
 	if [ -r "$OMZ_DIR/oh-my-zsh.sh" ]; then
 		info "Oh My Zsh 已安装"
@@ -323,7 +340,9 @@ install_oh_my_zsh() {
 	else
 		info "正在安装 Oh My Zsh..."
 		# 不启动 Zsh、不切换默认 shell，也不覆盖现有 .zshrc。
-		sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" \
+		local installer
+		installer=$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)
+		ZSH="$OMZ_DIR" sh -c "$installer" "" \
 			--unattended --keep-zshrc
 		success "Oh My Zsh 安装完成"
 	fi
@@ -425,34 +444,34 @@ apply_dotfiles() {
 	fi
 	success "chezmoi source 已绑定到开发仓库"
 
-	info "对比本地配置与仓库差异 (chezmoi diff)..."
-
 	info "应用 dotfiles (diff 预览)..."
 	local diff_output
-	if ! diff_output=$(chezmoi diff 2>&1); then
+	# 捕获 diff 时禁用交互式分页器；诊断信息保留在 stderr。
+	if ! diff_output=$(chezmoi diff --no-pager --color=false); then
 		error "chezmoi diff 失败，停止部署以避免基于无效配置继续执行"
-		echo "$diff_output" >&2
 		return 1
 	fi
 
 	if [ -z "$diff_output" ]; then
 		info "没有检测到差异 (当前配置已经是最新的)"
-		chezmoi apply -v
-		success "Dotfiles 已成功应用 (无新变更)"
 	else
-		echo "$diff_output"
-		echo ""
+		printf '%s\n\n' "$diff_output"
 		echo -e "${YELLOW}${BOLD}即将应用以上更改到家目录。${NC}"
-		read -rp "是否继续? [y/N] " confirm </dev/tty || return 1
-
-		if [[ "$confirm" =~ ^[Yy]$ ]]; then
-			chezmoi apply -v
-			success "Dotfiles 已成功应用"
-		else
+		local confirm
+		if ! read -rp "是否继续? [y/N] " confirm </dev/tty || [[ ! "$confirm" =~ ^[Yy]$ ]]; then
 			error "已取消 dotfiles 应用；后续步骤依赖已应用的配置，因此停止部署"
 			return 1
 		fi
 	fi
+
+	# 保留 chezmoi 的冲突确认，但禁止 apply 的详细输出进入分页器。
+	chezmoi apply -v --no-pager --color=false
+	# 跳过冲突文件时 apply 也可能返回成功；必须验证实际部署结果。
+	if ! chezmoi verify --no-pager --color=false; then
+		error "dotfiles 未完全应用，请处理剩余差异后重试"
+		return 1
+	fi
+	success "Dotfiles 已成功应用"
 }
 
 install_yazi_plugins() {
@@ -491,13 +510,13 @@ setup_kanata() {
 		sudo groupadd --system uinput
 	fi
 
-	if ! id -nG "$USER" | grep -qw input; then
-		info "将 $USER 添加到 input 组..."
-		sudo usermod -aG input "$USER"
+	if ! id -nG "$(id -un)" | grep -qw input; then
+		info "将 $(id -un) 添加到 input 组..."
+		sudo usermod -aG input "$(id -un)"
 	fi
-	if ! id -nG "$USER" | grep -qw uinput; then
-		info "将 $USER 添加到 uinput 组..."
-		sudo usermod -aG uinput "$USER"
+	if ! id -nG "$(id -un)" | grep -qw uinput; then
+		info "将 $(id -un) 添加到 uinput 组..."
+		sudo usermod -aG uinput "$(id -un)"
 	fi
 
 	local UDEV_RULE='/etc/udev/rules.d/99-dotfiles-kanata.rules'
@@ -542,26 +561,30 @@ setup_kanata() {
 set_default_shell() {
 	step "检查默认 Shell"
 
-	local current_shell
-	current_shell=$(getent passwd "$USER" | cut -d: -f7)
-	local zsh_path
-	zsh_path=$(command -v zsh 2>/dev/null || echo "/usr/bin/zsh")
+	local current_shell zsh_path=/usr/bin/zsh confirm
+	current_shell=$(getent passwd "$(id -un)" | cut -d: -f7)
+	if [ ! -x "$zsh_path" ] || [ -z "$current_shell" ]; then
+		error "无法确定系统 Zsh 或当前登录 Shell"
+		return 1
+	fi
 
-	if [ "$current_shell" = "$zsh_path" ]; then
+	if [ "$(readlink -f "$current_shell")" = "$(readlink -f "$zsh_path")" ]; then
 		info "默认 Shell 已经是 Zsh"
 		return 0
 	fi
 
-	if ! grep -q "$zsh_path" /etc/shells 2>/dev/null; then
-		info "将 $zsh_path 添加到 /etc/shells ..."
-		echo "$zsh_path" | sudo tee -a /etc/shells >/dev/null
-	fi
-
 	echo -e "${YELLOW}当前默认 Shell: ${current_shell}${NC}"
-	read -rp "是否将默认 Shell 切换为 Zsh? [Y/n] " confirm </dev/tty
+	if ! read -rp "是否将默认 Shell 切换为 Zsh? [Y/n] " confirm </dev/tty; then
+		warn "未收到确认，跳过 Shell 切换"
+		return 0
+	fi
 	confirm=${confirm:-Y}
 
 	if [[ "$confirm" =~ ^[Yy]$ ]]; then
+		if ! grep -Fxq "$zsh_path" /etc/shells; then
+			info "将 $zsh_path 添加到 /etc/shells ..."
+			printf '%s\n' "$zsh_path" | sudo tee -a /etc/shells >/dev/null
+		fi
 		chsh -s "$zsh_path"
 		success "默认 Shell 已切换为 Zsh (重新登录后生效)"
 	else
@@ -698,6 +721,14 @@ main() {
 	echo ""
 
 	detect_os
+	# 与 .zshenv 的固定 XDG 布局一致，且不加载调用目录的项目级 mise 配置。
+	export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+	export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
+	cd "$HOME"
+	if $INSTALL_KANATA && ! systemctl --user show-environment >/dev/null; then
+		error "Kanata 需要可用的 systemd 用户会话，请登录后重试"
+		return 1
+	fi
 	install_prerequisites
 	install_packages
 	setup_runtime_dirs
@@ -717,4 +748,9 @@ main() {
 	print_summary
 }
 
-main "$@"
+# raw URL 管道执行时，子命令不得读取 Bash 自身的脚本输入流。
+if ! ( : </dev/tty ) 2>/dev/null; then
+	error "安装需要可用的交互式终端 (TTY)，请在终端中运行"
+	exit 1
+fi
+main "$@" </dev/tty

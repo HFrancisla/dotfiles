@@ -28,6 +28,11 @@ if ! grep -qx "ID=arch" /etc/os-release; then
 	exit 1
 fi
 
+# AUR 构建固定优先使用系统工具链。
+export PATH="/usr/bin:$PATH"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
+
 if ! command -v yay &>/dev/null; then
 	error "未找到 yay！请先运行 install_arch.sh 安装基础环境及其依赖。"
 	exit 1
@@ -38,8 +43,14 @@ if [ ! -f "$HOME/.config/hypr/hyprland.lua" ]; then
 	exit 1
 fi
 
-# AUR 构建固定优先使用系统工具链。
-export PATH="/usr/bin:$PATH"
+if ! ( : </dev/tty ) 2>/dev/null; then
+	error "桌面安装需要可用的交互式终端 (TTY)"
+	exit 1
+fi
+if ! systemctl --user show-environment >/dev/null; then
+	error "桌面安装需要可用的 systemd 用户会话，请登录后重试"
+	exit 1
+fi
 
 # 软件包
 step "正在整理 Hyprland 桌面环境及依赖组件..."
@@ -234,8 +245,8 @@ if $HAS_NVIDIA; then
 	success "NVIDIA GPU 驱动配置完成。"
 fi
 
-# local.lua 只保存机器专属覆盖；GPU 后端由驱动和应用自行选择。
-if [[ -s "$LOCAL_CONF" ]] && ! grep -Fq 'Hyprland 机器本地配置 (自动生成)' "$LOCAL_CONF"; then
+# local.lua 只保存机器专属覆盖；任何非空内容（包括带旧生成标记的手动修改）都保留。
+if [[ -s "$LOCAL_CONF" ]]; then
 	info "保留手动维护的 $LOCAL_CONF"
 else
 	GENERATED_DIR=$(mktemp -d)

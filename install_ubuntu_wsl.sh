@@ -3,8 +3,8 @@
 
 set -Eeuo pipefail
 
-if ((BASH_VERSINFO[0] < 4)); then
-	echo -e "\033[0;31m[ERROR]\033[0m 此脚本需要 Bash 4.0+，当前版本: $BASH_VERSION" >&2
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+	echo -e "\033[0;31m[ERROR]\033[0m 此脚本需要 Bash 4.4+，当前版本: $BASH_VERSION" >&2
 	exit 1
 fi
 
@@ -56,9 +56,18 @@ detect_os() {
 install_prerequisites() {
 	step "检查基础依赖 (git, curl, zsh, build-essential)"
 
-	local missing=()
-	for pkg in git curl zsh build-essential procps file dnsutils gnupg strace ltrace bpftrace bpfcc-tools bubblewrap gdb postgresql-client less unzip; do
-		if [[ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null)" != "install ok installed" ]]; then
+	# 使用实体包，避免虚拟包或过渡包导致重复安装；Lua 由 mise 编译。
+	local prerequisites=(
+		git curl zsh build-essential
+		libreadline-dev libncurses-dev pkgconf
+		procps file bind9-dnsutils gnupg iproute2 openssh-client
+		strace ltrace bpftrace bpfcc-tools bubblewrap
+		gdb postgresql-client less unzip
+	)
+	local missing=() pkg
+	for pkg in "${prerequisites[@]}"; do
+		# 仅检查实际安装状态和错误标记，不把 hold 等选择状态误判为缺失。
+		if [[ "$(dpkg-query -W -f='${db:Status-Eflag} ${db:Status-Status}' "$pkg" 2>/dev/null)" != "ok installed" ]]; then
 			missing+=("$pkg")
 		fi
 	done
@@ -74,19 +83,25 @@ install_prerequisites() {
 install_homebrew() {
 	step "检查 Homebrew"
 
+	local brew_bin brew_env installer
 	if command -v brew &>/dev/null; then
-		info "Homebrew 已安装"
-		return 0
+		brew_bin=$(command -v brew)
+	elif [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
+		brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
+	else
+		info "正在安装 Homebrew..."
+		installer=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)
+		# 非交互安装需要可用的 sudo 凭据。
+		sudo -v
+		NONINTERACTIVE=1 /bin/bash -c "$installer"
+		brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
 	fi
 
-	info "正在安装 Homebrew..."
-	NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-
-	if [ -x "/home/linuxbrew/.linuxbrew/bin/brew" ]; then
-		eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-	fi
-
-	success "Homebrew 安装完成"
+	# 已安装但尚未加入 PATH 的 Homebrew 也必须初始化当前脚本环境。
+	brew_env=$("$brew_bin" shellenv bash)
+	eval "$brew_env"
+	command -v brew >/dev/null
+	success "Homebrew 已就绪"
 }
 
 install_packages() {
@@ -245,9 +260,6 @@ setup_mise() {
 		return 1
 	fi
 
-	# 激活 mise 到当前 bootstrap Bash 进程。
-	eval "$(mise activate bash)"
-
 	# 使用系统 GnuPG，避免 Homebrew gpg 与系统 keyboxd 版本冲突。
 	# 保留 mise 的 Node.js 签名校验，不设置 MISE_NODE_VERIFY=false。
 	# 全局配置只有静态 tools/settings，不需要 trust；直接安装所有配置工具。
@@ -257,6 +269,10 @@ setup_mise() {
 		return 1
 	fi
 	mise reshim
+	# 非交互式 Bash 不依赖 PROMPT_COMMAND；安装后一次性加载实际工具环境。
+	local mise_env
+	mise_env=$(mise env -s bash)
+	eval "$mise_env"
 	# mise 自带 LuaRocks，校验其解释器版本，避免系统 LuaRocks 指向其他 Lua。
 	if [[ "$(mise exec -- lua -e 'print(_VERSION)')" != "Lua 5.1" ]] ||
 	   [[ "$(mise exec -- luarocks config lua_version)" != "5.1" ]]; then
@@ -272,13 +288,20 @@ install_rustup() {
 
 	local CARGO_ENV="$HOME/.cargo/env"
 
-	if command -v rustup &>/dev/null || [ -f "$CARGO_ENV" ]; then
+	if [ -f "$CARGO_ENV" ]; then
+		# shellcheck source=/dev/null
+		source "$CARGO_ENV"
+	fi
+
+	if command -v rustup &>/dev/null; then
 		info "Rustup 已安装"
 	else
 		info "正在安装 Rustup (使用 USTC 镜像加速)..."
 		export RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static
 		export RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup
-		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+		local installer
+		installer=$(curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs)
+		sh -s -- -y --no-modify-path <<<"$installer"
 		success "Rustup 安装完成"
 	fi
 
@@ -287,10 +310,12 @@ install_rustup() {
 		source "$CARGO_ENV"
 	fi
 
-	if command -v rustup &>/dev/null; then
-		info "确保核心组件已安装 (clippy, rust-analyzer)..."
-		rustup component add clippy rust-analyzer
+	if ! command -v rustup &>/dev/null; then
+		error "Rustup 安装后仍不可用"
+		return 1
 	fi
+	info "确保核心组件已安装 (clippy, rust-analyzer)..."
+	rustup component add clippy rust-analyzer
 }
 
 setup_neovim_providers() {
@@ -316,7 +341,7 @@ setup_neovim_providers() {
 install_oh_my_zsh() {
 	step "检查 Oh My Zsh"
 
-	local OMZ_DIR="${ZSH:-$HOME/.oh-my-zsh}"
+	local OMZ_DIR="$HOME/.oh-my-zsh"
 
 	if [ -r "$OMZ_DIR/oh-my-zsh.sh" ]; then
 		info "Oh My Zsh 已安装"
@@ -326,7 +351,9 @@ install_oh_my_zsh() {
 	else
 		info "正在安装 Oh My Zsh..."
 		# 不启动 Zsh、不切换默认 shell，也不覆盖现有 .zshrc。
-		sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" \
+		local installer
+		installer=$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)
+		ZSH="$OMZ_DIR" sh -c "$installer" "" \
 			--unattended --keep-zshrc
 		success "Oh My Zsh 安装完成"
 	fi
@@ -437,34 +464,34 @@ apply_dotfiles() {
 	fi
 	success "chezmoi source 已绑定到开发仓库"
 
-	info "对比本地配置与仓库差异 (chezmoi diff)..."
-
 	info "应用 dotfiles (diff 预览)..."
 	local diff_output
-	if ! diff_output=$(chezmoi diff 2>&1); then
+	# 捕获 diff 时禁用交互式分页器；诊断信息保留在 stderr。
+	if ! diff_output=$(chezmoi diff --no-pager --color=false); then
 		error "chezmoi diff 失败，停止部署以避免基于无效配置继续执行"
-		echo "$diff_output" >&2
 		return 1
 	fi
 
 	if [ -z "$diff_output" ]; then
 		info "没有检测到差异 (当前配置已经是最新的)"
-		chezmoi apply -v
-		success "Dotfiles 已成功应用 (无新变更)"
 	else
-		echo "$diff_output"
-		echo ""
+		printf '%s\n\n' "$diff_output"
 		echo -e "${YELLOW}${BOLD}即将应用以上更改到家目录。${NC}"
-		read -rp "是否继续? [y/N] " confirm </dev/tty || return 1
-
-		if [[ "$confirm" =~ ^[Yy]$ ]]; then
-			chezmoi apply -v
-			success "Dotfiles 已成功应用"
-		else
+		local confirm
+		if ! read -rp "是否继续? [y/N] " confirm </dev/tty || [[ ! "$confirm" =~ ^[Yy]$ ]]; then
 			error "已取消 dotfiles 应用；后续步骤依赖已应用的配置，因此停止部署"
 			return 1
 		fi
 	fi
+
+	# 保留 chezmoi 的冲突确认，但禁止 apply 的详细输出进入分页器。
+	chezmoi apply -v --no-pager --color=false
+	# 跳过冲突文件时 apply 也可能返回成功；必须验证实际部署结果。
+	if ! chezmoi verify --no-pager --color=false; then
+		error "dotfiles 未完全应用，请处理剩余差异后重试"
+		return 1
+	fi
+	success "Dotfiles 已成功应用"
 }
 
 install_yazi_plugins() {
@@ -484,26 +511,30 @@ install_yazi_plugins() {
 set_default_shell() {
 	step "检查默认 Shell"
 
-	local current_shell
-	current_shell=$(getent passwd "$USER" | cut -d: -f7)
-	local zsh_path
-	zsh_path=$(command -v zsh 2>/dev/null || echo "/usr/bin/zsh")
+	local current_shell zsh_path=/usr/bin/zsh confirm
+	current_shell=$(getent passwd "$(id -un)" | cut -d: -f7)
+	if [ ! -x "$zsh_path" ] || [ -z "$current_shell" ]; then
+		error "无法确定系统 Zsh 或当前登录 Shell"
+		return 1
+	fi
 
-	if [ "$current_shell" = "$zsh_path" ]; then
+	if [ "$(readlink -f "$current_shell")" = "$(readlink -f "$zsh_path")" ]; then
 		info "默认 Shell 已经是 Zsh"
 		return 0
 	fi
 
-	if ! grep -q "$zsh_path" /etc/shells 2>/dev/null; then
-		info "将 $zsh_path 添加到 /etc/shells ..."
-		echo "$zsh_path" | sudo tee -a /etc/shells >/dev/null
-	fi
-
 	echo -e "${YELLOW}当前默认 Shell: ${current_shell}${NC}"
-	read -rp "是否将默认 Shell 切换为 Zsh? [Y/n] " confirm </dev/tty
+	if ! read -rp "是否将默认 Shell 切换为 Zsh? [Y/n] " confirm </dev/tty; then
+		warn "未收到确认，跳过 Shell 切换"
+		return 0
+	fi
 	confirm=${confirm:-Y}
 
 	if [[ "$confirm" =~ ^[Yy]$ ]]; then
+		if ! grep -Fxq "$zsh_path" /etc/shells; then
+			info "将 $zsh_path 添加到 /etc/shells ..."
+			printf '%s\n' "$zsh_path" | sudo tee -a /etc/shells >/dev/null
+		fi
 		chsh -s "$zsh_path"
 		success "默认 Shell 已切换为 Zsh (重新登录后生效)"
 	else
@@ -619,6 +650,10 @@ print_summary() {
 }
 
 main() {
+	if (( $# )); then
+		error "用法: bash install_ubuntu_wsl.sh"
+		return 2
+	fi
 	echo ""
 	echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
 	echo -e "${CYAN}${BOLD}║      🚀 Dotfiles 一键部署脚本 (Ubuntu/WSL)      ║${NC}"
@@ -626,6 +661,10 @@ main() {
 	echo ""
 
 	detect_os
+	# 与 .zshenv 的固定 XDG 布局一致，且不加载调用目录的项目级 mise 配置。
+	export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+	export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
+	cd "$HOME"
 	install_prerequisites
 	install_homebrew
 	install_packages
@@ -644,4 +683,9 @@ main() {
 	print_summary
 }
 
-main "$@"
+# raw URL 管道执行时，子命令不得读取 Bash 自身的脚本输入流。
+if ! ( : </dev/tty ) 2>/dev/null; then
+	error "安装需要可用的交互式终端 (TTY)，请在终端中运行"
+	exit 1
+fi
+main "$@" </dev/tty

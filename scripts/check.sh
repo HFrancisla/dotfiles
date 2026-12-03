@@ -124,9 +124,12 @@ PY
 for f in dot_config/eza/theme.yml dot_config/conda/dot_condarc_*; do yq eval '.' "$f" >/dev/null; done
 mise config explain --file dot_config/mise/config.toml >/dev/null
 
+echo '[1b] bootstrap interaction and pager isolation'
+python3 scripts/check_bootstrap.py
+
 echo '[2] render and apply to temporary homes'
-"${ubuntu[@]}" apply
-"${arch[@]}" apply
+"${ubuntu[@]}" apply --no-pager --color=false
+"${arch[@]}" apply --no-pager --color=false
 u="$tmp/home"
 a="$tmp/home-arch"
 for dest in "$u" "$a"; do
@@ -176,8 +179,10 @@ grep -Fq 'hl.env("QT_IM_MODULE", "fcitx")' "$a/.config/hypr/hyprland.lua"
 grep -qx -- '--ozone-platform=wayland' "$a/.config/chrome-flags.conf"
 grep -qx -- '--enable-wayland-ime' "$a/.config/chrome-flags.conf"
 ! grep -q '^[[:space:]]*#' "$a/.config/chrome-flags.conf"
-"${ubuntu[@]}" apply
-"${arch[@]}" apply
+"${ubuntu[@]}" apply --no-pager --color=false
+"${arch[@]}" apply --no-pager --color=false
+"${ubuntu[@]}" verify --no-pager --color=false
+"${arch[@]}" verify --no-pager --color=false
 test "$(grep -c 'Include.*10-dotfiles.conf' "$a/.ssh/config")" = 1
 "${cm[@]}" execute-template --init < .chezmoi.toml.tmpl > "$tmp/rendered.toml"
 python3 - "$tmp/rendered.toml" "$u/.config/starship/starship.toml" <<'PY'

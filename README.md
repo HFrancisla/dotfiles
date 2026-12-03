@@ -13,7 +13,7 @@ Personal Linux dotfiles managed with [chezmoi](https://www.chezmoi.io/) for Arch
 
 ## Installation
 
-Run the appropriate bootstrap script as a regular user. Both scripts install dependencies, initialize chezmoi, and preview configuration changes before applying them.
+Run the appropriate bootstrap script as a regular user in an interactive terminal (TTY). The base scripts install dependencies, initialize chezmoi, preview changes for confirmation, and verify the applied configuration.
 
 | Environment | Command |
 | --- | --- |
@@ -22,7 +22,7 @@ Run the appropriate bootstrap script as a regular user. Both scripts install dep
 | Arch with keyboard remapping | `bash install_arch.sh --kanata` |
 | Arch desktop (after base setup) | `bash install_desktop_arch.sh` |
 
-The base installers also run directly from their GitHub raw URLs without a local clone.
+The base installers also run directly from their GitHub raw URLs without a local clone. They use the standard XDG directories under your home directory. The Arch desktop and optional Kanata setup require a running systemd user session.
 
 The desktop configuration requires Hyprland 0.57 or later. On NVIDIA systems without an existing supported driver, set `NVIDIA_DRIVER_PACKAGE` to a package appropriate for your GPU. Keep machine-specific Hyprland settings in `~/.config/hypr/local.lua`.
 
