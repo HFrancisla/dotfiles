@@ -9,7 +9,7 @@ pnpm = "latest"
 tree-sitter = "latest"
 uv = "latest"
 "npm:neovim" = "latest"
-"npm:@mermaid-js/mermaid-cli" = "latest"
+"npm:@mermaid-js/mermaid-cli" = { version = "latest", allow_builds = ["puppeteer"] }
 
 opencode = "latest"
 "npm:@earendil-works/pi-coding-agent" = "latest"

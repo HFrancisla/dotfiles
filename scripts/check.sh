@@ -14,6 +14,12 @@ TOML
 cm=(chezmoi --config "$tmp/chezmoi.toml" --persistent-state "$tmp/state.db" --cache "$tmp/cache" --source "$root")
 ubuntu=( "${cm[@]}" --destination "$tmp/home" --override-data '{"chezmoi":{"osRelease":{"id":"ubuntu"}}}' )
 arch=( "${cm[@]}" --destination "$tmp/home-arch" --override-data '{"chezmoi":{"osRelease":{"id":"arch"}}}' )
+cat >"$tmp/chezmoi-empty-identity.toml" <<'TOML'
+[data]
+name = ''
+email = ''
+TOML
+empty_identity=(chezmoi --config "$tmp/chezmoi-empty-identity.toml" --source "$root")
 
 echo '[1] syntax and static analysis'
 for f in install*.sh scripts/check.sh dot_config/waybar/scripts/*.sh; do bash -n "$f"; done
@@ -25,19 +31,66 @@ done
 ! grep -q 'git-delta' install_arch.sh install_ubuntu_wsl.sh
 ! grep -Eq '(^|[[:space:]])delta([[:space:]]|$)' install_arch.sh install_ubuntu_wsl.sh
 grep -q '^uv = "latest"$' dot_config/mise/config.toml
+python3 - <<'PY'
+import tomllib
+with open('dot_config/mise/config.toml', 'rb') as f:
+    config = tomllib.load(f)
+mermaid = config['tools']['npm:@mermaid-js/mermaid-cli']
+assert mermaid['version'] == 'latest'
+assert mermaid['allow_builds'] == ['puppeteer'], mermaid
+PY
 ! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' install_arch.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
 ! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
+test -d dot_config/nvim/lua/exact_plugins
+test ! -e dot_config/nvim/lua/plugins
+for ignored in \
+    '.config/nvim/lazy-lock.json' \
+    '.config/tmux/plugins/' \
+    '.config/yazi/plugins/' \
+    '.config/yazi/flavors/' \
+    '.config/yazi/bookmark' \
+    '.oh-my-zsh/'; do
+    grep -Fxq "$ignored" .chezmoiignore
+done
+! grep -Fxq '.config/nvim/lua/plugins/example.lua' .chezmoiignore
 python3 - <<'PY'
 from pathlib import Path
 
 mise_owned = {"node", "pnpm", "tree-sitter", "lua", "luarocks", "python", "python3", "java", "go", "uv"}
 for installer in ("install_arch.sh", "install_ubuntu_wsl.sh"):
     text = Path(installer).read_text()
+    assert "set -Eeuo pipefail\numask 022" in text
+    assert text.index("\tprepare_sudo\n") < text.index("\tinstall_prerequisites\n")
+    assert text.count("sudo -v </dev/tty") == 1
+    assert "read -rp" not in text
+    assert 'main "$@" </dev/null' in text
+    assert 'sudo -n chsh -s "$zsh_path" "$username"' in text
+    assert '--promptString "Git 提交者姓名=$DOTFILES_RESOLVED_GIT_NAME"' in text
+    assert '--promptString "Git 提交者邮箱=$DOTFILES_RESOLVED_GIT_EMAIL"' in text
+    identity_region = text[text.index("resolve_git_identity() {"):text.index("resolve_dotfiles_source() {")]
+    assert "git log" not in identity_region and "git -C" not in identity_region
+    assert "DOTFILES_SOURCE_DIR" in text and "DOTFILES_REPO_URL" in text
+    assert "DOTFILES_BACKUP_EXISTING" in text
+    assert "backup_managed_targets" in text
+    assert 'chezmoi apply -v --force --no-tty --no-pager --color=false' in text
+    assert 'RUSTUP_DIST_SERVER="${RUSTUP_DIST_SERVER:-https://mirrors.ustc.edu.cn/rust-static}"' in text
+    assert 'RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT:-https://mirrors.ustc.edu.cn/rust-static/rustup}"' in text
+    assert "DOTFILES_MMDC_PUPPETEER_CONFIG" in text
+    assert "nvim --headless --clean +qa" in text
+    if installer == "install_arch.sh":
+        assert 'git clone --depth 1 https://aur.archlinux.org/yay.git "$yay_dir/yay"' in text
     assert text.index("\tsetup_mise\n") < text.index("\tsetup_neovim_providers\n")
     runtime_dirs = text[text.index("setup_runtime_dirs() {"):text.index("setup_mise() {")]
     for name in ("gdb", "postgresql", "zsh", "mycli", "pgcli", "iredis", "less", "mysql", "redis-cli"):
         assert f'"$state_dir/{name}"' in runtime_dirs, f"{installer} missing state dir: {name}"
     assert 'chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,mysql,redis-cli}' in runtime_dirs
+
+    mise_region = text[text.index("setup_mise() {"):text.index("install_rustup() {")]
+    assert 'MISE_JOBS=1' in mise_region and 'MISE_HTTP_DOWNLOAD_TIMEOUT=10m' in mise_region
+    assert 'timeout --signal=TERM --kill-after=30s 20m mise install --yes --jobs 1' in mise_region
+    post_check = text[text.index("post_install_check() {"):]
+    assert 'resolved=$(type -P "$tool"' in post_check
+    assert 'resolved=$(command -v "$tool"' not in post_check
 
     package_region = text[text.index("install_packages() {"):text.index("setup_runtime_dirs() {")]
     package_tokens = {
@@ -110,6 +163,8 @@ assert 'HISTFILE="$XDG_STATE_HOME/zsh/history"' in zshrc
 assert 'export LESSHISTFILE="$XDG_STATE_HOME/less/history"' in zshenv
 assert 'export MYSQL_HISTFILE="$XDG_STATE_HOME/mysql/history"' in zshenv
 assert 'export REDISCLI_HISTFILE="$XDG_STATE_HOME/redis-cli/history"' in zshenv
+assert 'export LANG="${LANG:-C.UTF-8}"' in zshenv
+assert 'export LANG="C.UTF-8"' not in zshenv
 
 for path in [
     pathlib.Path('dot_config/zsh/dot_zprofile'),
@@ -118,7 +173,7 @@ for path in [
     for line in path.read_text().splitlines():
         assert not line.lstrip().startswith('. /etc/os-release'), f"{path} sources /etc/os-release"
 
-treesitter = pathlib.Path('dot_config/nvim/lua/plugins/treesitter.lua').read_text()
+treesitter = pathlib.Path('dot_config/nvim/lua/exact_plugins/treesitter.lua').read_text()
 assert '"norg"' not in treesitter, "unsupported norg parser is still configured"
 PY
 for f in dot_config/eza/theme.yml dot_config/conda/dot_condarc_*; do yq eval '.' "$f" >/dev/null; done
@@ -130,6 +185,11 @@ python3 scripts/check_bootstrap.py
 echo '[2] render and apply to temporary homes'
 "${ubuntu[@]}" apply --no-pager --color=false
 "${arch[@]}" apply --no-pager --color=false
+"${empty_identity[@]}" execute-template <dot_config/git/config.tmpl >"$tmp/git-empty-identity.conf"
+! grep -qx '\[user\]' "$tmp/git-empty-identity.conf"
+! git config get --file "$tmp/git-empty-identity.conf" user.name >/dev/null
+! git config get --file "$tmp/git-empty-identity.conf" user.email >/dev/null
+git config get --file "$tmp/git-empty-identity.conf" core.pager >/dev/null
 u="$tmp/home"
 a="$tmp/home-arch"
 for dest in "$u" "$a"; do

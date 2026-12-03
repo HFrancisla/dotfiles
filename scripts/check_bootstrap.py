@@ -10,6 +10,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLERS = ("install_arch.sh", "install_ubuntu_wsl.sh")
@@ -23,6 +24,7 @@ def run_pty(args, env, responses=()):
         os.execvpe(args[0], args, env)
 
     output = bytearray()
+    prompt_buffer = bytearray()
     answers = iter(responses)
     pending = next(answers, None)
     deadline = time.monotonic() + 15
@@ -39,11 +41,15 @@ def run_pty(args, env, responses=()):
             if not chunk:
                 break
             output.extend(chunk)
-            if pending and pending[0].encode() in output:
+            prompt_buffer.extend(chunk)
+            if pending and pending[0].encode() in prompt_buffer:
                 os.write(fd, pending[1].encode() + b"\r")
+                prompt_buffer.clear()
                 pending = next(answers, None)
         else:
-            raise AssertionError(f"Unexpected terminal wait: {output.decode(errors='replace')}")
+            expected = pending[0] if pending else "<process exit>"
+            tail = output[-4096:].decode(errors="replace")
+            raise AssertionError(f"Unexpected terminal wait for {expected!r}: {tail}")
         _, status = os.waitpid(pid, 0)
         pid = None
         assert pending is None, output.decode(errors="replace")
@@ -89,10 +95,23 @@ def check_installer(name, home):
     (source / ".chezmoi.toml.tmpl").write_text(
         'sourceDir = {{ .chezmoi.sourceDir | quote }}\n'
         f'[diff]\npager = "touch {marker}; cat"\n'
-        '[data]\nname = {{ promptStringOnce . "name" "Git name" | quote }}\n'
+        '[data]\n'
+        'name = {{ promptStringOnce . "name" "Git 提交者姓名" | quote }}\n'
+        'email = {{ promptStringOnce . "email" "Git 提交者邮箱" | quote }}\n'
     )
     managed = source / "dot_probe"
     managed.write_text("initial\n")
+    subprocess.run(["git", "-C", str(source), "add", "."], env=env, check=True)
+    subprocess.run(
+        [
+            "git", "-C", str(source),
+            "-c", "user.name=Test User",
+            "-c", "user.email=test@example.invalid",
+            "commit", "-q", "-m", "initial",
+        ],
+        env=env,
+        check=True,
+    )
     dest = home / ".probe"
     script = home / "apply.sh"
     script.write_text(
@@ -100,16 +119,22 @@ def check_installer(name, home):
         'step() { :; }\ninfo() { printf "%s\\n" "$*"; }\n'
         'warn() { printf "%s\\n" "$*" >&2; }\nerror() { warn "$@"; }\n'
         'success() { info "$@"; }\n'
+        + function(text, "resolve_git_identity")
+        + function(text, "resolve_dotfiles_source")
+        + function(text, "backup_managed_targets")
         + function(text, "apply_dotfiles")
-        + 'apply_dotfiles </dev/tty\n'
+        + 'apply_dotfiles\n'
     )
     args = ["bash", str(script)]
 
-    rc, out = run_pty(args, env, [("Git name", "Test User"), ("是否继续?", "n")])
-    assert rc != 0 and not dest.exists() and not marker.exists(), out
-
-    rc, out = run_pty(args, env, [("是否继续?", "y")])
+    # No bootstrap prompt is allowed. The repository commit author must not
+    # become this machine's Git identity when the current user has not configured one.
+    rc, out = run_pty(args, env)
     assert rc == 0 and dest.read_text() == "initial\n" and not marker.exists(), out
+    assert "自动应用到家目录" in out, out
+    assert "跳过 user.name/user.email 配置" in out, out
+    config = tomllib.loads((home / ".config/chezmoi/chezmoi.toml").read_text())
+    assert config["data"]["name"] == "" and config["data"]["email"] == "", config
 
     rc, out = run_pty(args, env)
     assert rc == 0 and "没有检测到差异" in out and not marker.exists(), out
@@ -120,16 +145,16 @@ def check_installer(name, home):
     assert marker.exists(), "test pager was never configured"
     marker.unlink()
 
-    # Local edits must not be silently overwritten. Skipping a conflict must
-    # stop the bootstrap instead of reporting success and running later steps.
+    # The bootstrap source repository is authoritative. Local managed-file edits
+    # are overwritten without entering chezmoi's conflict TUI.
     dest.write_text("local edit\n")
     managed.write_text("updated\n")
-    rc, out = run_pty(args, env, [("是否继续?", "y"), ("overwrite", "s")])
-    assert rc != 0 and "未完全应用" in out and dest.read_text() == "local edit\n", out
-    assert not marker.exists(), out
-
-    rc, out = run_pty(args, env, [("是否继续?", "y"), ("overwrite", "o")])
+    rc, out = run_pty(args, env)
     assert rc == 0 and dest.read_text() == "updated\n" and not marker.exists(), out
+    assert "自动应用到家目录" in out and "overwrite" not in out.lower(), out
+    backups = list((home / ".local/state/dotfiles/backups").glob("*/.probe"))
+    assert len(backups) == 1 and backups[0].read_text() == "local edit\n", backups
+    assert (backups[0].parent.stat().st_mode & 0o777) == 0o700, backups[0].parent
 
     # Use the actual entrypoint guard with a harmless main; the piped script
     # must not supply stdin to child commands.
@@ -137,20 +162,20 @@ def check_installer(name, home):
     pipe_script = home / "pipe.sh"
     pipe_script.write_text(
         'set -eu\nerror() { printf "%s\\n" "$*" >&2; }\n'
-        'main() { printf "TTY-PROBE? "; read -r answer; test "$answer" = yes; }\n'
+        'main() { if read -r answer; then printf "unexpected stdin: %s\\n" "$answer" >&2; return 91; fi; }\n'
         + entry
     )
     rc, out = run_pty(
         ["bash", "-c", 'cat "$1" | bash', "_", str(pipe_script)],
         env,
-        [("TTY-PROBE?", "yes")],
     )
-    assert rc == 0, out
+    assert rc == 0 and "unexpected stdin" not in out, out
     no_tty = subprocess.run(
         ["bash", str(pipe_script)], env=env, stdin=subprocess.DEVNULL,
         capture_output=True, text=True, start_new_session=True, timeout=5,
     )
     assert no_tty.returncode != 0 and "TTY" in no_tty.stderr, no_tty
+
     # A failed downloader must never run partial script content or report success.
     functions = (
         'set -Eeuo pipefail\nstep() { :; }\ninfo() { :; }\n'
@@ -171,9 +196,21 @@ def check_installer(name, home):
     # running real mise installation or modifying installed tools.
     mise_mock = (
         functions
-        + """mise() {
+        + """timeout() {
+    case "$3" in 20m|10m) ;; *) return 91;; esac
+    test "$1" = --signal=TERM && test "$2" = --kill-after=30s || return 91
+    shift 3
+    "$@"
+}
+verify_mermaid_cli() { return 0; }
+mise() {
     case "$1" in
-        install|reshim) ;;
+        install)
+            test "$2" = --yes && test "$3" = --jobs && test "$4" = 1 || return 92
+            test "$MISE_JOBS" = 1 && test "$MISE_HTTP_TIMEOUT" = 30s || return 93
+            test "$MISE_HTTP_DOWNLOAD_TIMEOUT" = 10m && test "$MISE_HTTP_RETRIES" = 5 || return 94
+            ;;
+        reshim) ;;
         env)
             test "$2" = -s && test "$3" = bash
             test "${MISE_ENV_FAIL:-0}" = 0 || return 23
@@ -196,7 +233,10 @@ def check_installer(name, home):
     )
     assert result.returncode == 23, result
 
-    print(f"{name}: pager, init prompts, decline, repeat, conflicts, raw pipe, no-TTY, downloader and mise checks passed")
+    print(
+        f"{name}: non-interactive chezmoi init/apply, pager isolation, repeat, "
+        "conflict overwrite, raw pipe, no-TTY, downloader and mise checks passed"
+    )
 
 
 def check_prerequisites(home):
@@ -232,15 +272,20 @@ def check_prerequisites(home):
     )
     subprocess.run(["bash", "-c", ubuntu_mock], env=env, cwd=home, check=True)
     queried = (home / "queried").read_text().splitlines()
-    assert {"bind9-dnsutils", "libreadline-dev", "libncurses-dev", "pkgconf",
-            "iproute2", "openssh-client"} <= set(queried), queried
+    assert {
+        "bind9-dnsutils", "libreadline-dev", "libncurses-dev", "pkgconf",
+        "iproute2", "openssh-client", "psmisc", "libnspr4", "libnss3",
+        "libatk1.0-0t64", "libatk-bridge2.0-0t64", "libdbus-1-3",
+        "libxcomposite1", "libxdamage1", "libxfixes3", "libxrandr2",
+        "libgbm1", "libxkbcommon0", "libasound2t64", "libatspi2.0-0t64",
+    } <= set(queried), queried
     assert not {"dnsutils", "pkg-config"} & set(queried), queried
     assert not (home / "apt-log").exists(), "installed packages must not trigger apt"
     subprocess.run(["bash", "-c", ubuntu_mock], env={**env, "MISSING": "1"},
                    cwd=home, check=True)
     assert (home / "apt-log").read_text().splitlines() == [
-        "apt-get update -qq",
-        "apt-get install -y -qq libreadline-dev libncurses-dev pkgconf",
+        "-n apt-get update -qq",
+        "-n apt-get install -y -qq libreadline-dev libncurses-dev pkgconf",
     ]
 
     arch = (ROOT / "install_arch.sh").read_text()
@@ -259,17 +304,309 @@ yay() { :; }
         + 'install_prerequisites\n'
     )
     subprocess.run(["bash", "-c", arch_mock], env=env, cwd=home, check=True)
-    assert {"readline", "ncurses", "pkgconf", "bind", "openssh", "iproute2"} <= set(
-        (home / "queried").read_text().splitlines()
-    )
-    assert (home / "apt-log").read_text().splitlines() == ["pacman -Syu --noconfirm"]
+    assert {
+        "readline", "ncurses", "pkgconf", "bind", "openssh", "iproute2",
+        "at-spi2-core", "libxcomposite", "libxdamage", "libxrandr", "libxkbcommon",
+    } <= set((home / "queried").read_text().splitlines())
+    assert (home / "apt-log").read_text().splitlines() == ["-n pacman -Syu --noconfirm"]
     (home / "apt-log").unlink()
     subprocess.run(["bash", "-c", arch_mock], env={**env, "MISSING": "1"},
                    cwd=home, check=True)
     assert (home / "apt-log").read_text().splitlines() == [
-        "pacman -Syu --noconfirm", "pacman -S --needed --noconfirm ncurses"
+        "-n pacman -Syu --noconfirm", "-n pacman -S --needed --noconfirm ncurses"
     ]
     print("Ubuntu/Arch prerequisite package selection and repeat-install checks passed")
+
+
+def check_homebrew_policy(home):
+    """Verify Homebrew only updates when packages are missing and stays non-interactive."""
+    home.mkdir()
+    env = isolated_env(home)
+    text = (ROOT / "install_ubuntu_wsl.sh").read_text()
+    script = (
+        'set -Eeuo pipefail\nstep() { :; }\ninfo() { :; }\n'
+        'success() { :; }\nwarn() { :; }\nerror() { printf "%s\\n" "$*" >&2; }\n'
+        + """brew() {
+    case "$1" in
+        update)
+            test "$HOMEBREW_NO_ASK" = 1 || return 81
+            test "$HOMEBREW_NO_AUTO_UPDATE" = 1 || return 84
+            test "$HOMEBREW_DOWNLOAD_CONCURRENCY" = 8 || return 82
+            count=0; test ! -f "$HOME/update-count" || read -r count <"$HOME/update-count"
+            count=$((count + 1)); printf '%s\n' "$count" >"$HOME/update-count"
+            if [[ "${FAIL_UPDATES:-0}" == 1 && $count -lt 3 ]]; then return 86; fi
+            ;;
+        list)
+            if [[ "$2" == chezmoi && "${MISSING:-0}" == 1 && ! -f "$HOME/installed" ]]; then
+                return 1
+            fi
+            ;;
+        install)
+            touch "$HOME/installed"
+            ;;
+        --prefix) printf '/tmp/llvm\n' ;;
+        *) return 83 ;;
+    esac
+}
+"""
+        + function(text, "install_packages")
+        + 'install_packages\n'
+    )
+
+    # Fully installed systems must not pay the network cost of brew update.
+    result = subprocess.run(["bash", "-c", script], env=env, cwd=home, capture_output=True)
+    assert result.returncode == 0, result
+    assert not (home / "update-count").exists(), result
+    assert not (home / "installed").exists(), result
+
+    # Missing packages trigger update, retry transient update failures, then install.
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={**env, "MISSING": "1", "FAIL_UPDATES": "1"},
+        cwd=home,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result
+    assert (home / "update-count").read_text().strip() == "3"
+    assert (home / "installed").exists()
+
+    (home / "update-count").unlink()
+    (home / "installed").unlink()
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={**env, "MISSING": "1", "HOMEBREW_DOWNLOAD_CONCURRENCY": "3"},
+        cwd=home,
+        capture_output=True,
+    )
+    # A caller override must be preserved; the mock intentionally requires the default 8.
+    assert result.returncode == 82, result
+    print("Ubuntu Homebrew skip-update, retry and non-interactive policy checks passed")
+
+
+def check_shell_switch(home):
+    """Verify shell switching is automatic, sudo-n only, and idempotent."""
+    home.mkdir()
+    for installer in INSTALLERS:
+        text = (ROOT / installer).read_text()
+        state = home / f"{installer}.shell"
+        state.write_text("/bin/bash\n")
+        marker = home / f"{installer}.sudo-called"
+        script = (
+            'set -Eeuo pipefail\n'
+            'step() { :; }\ninfo() { :; }\nsuccess() { :; }\n'
+            'error() { printf "%s\\n" "$*" >&2; }\n'
+            'id() { test "$1" = -un && printf "tester\\n"; }\n'
+            'getent() { test "$1" = passwd && test "$2" = tester; '
+            'printf "tester:x:1001:1001::/home/tester:%s\\n" "$(cat "$SHELL_STATE")"; }\n'
+            'readlink() { test "$1" = -f && printf "%s\\n" "$2"; }\n'
+            'grep() { return 0; }\n'
+            'sudo() {\n'
+            '  test "$1" = -n; shift\n'
+            '  test "$1" = chsh && test "$2" = -s && test "$3" = /usr/bin/zsh && test "$4" = tester\n'
+            '  printf "/usr/bin/zsh\\n" >"$SHELL_STATE"\n'
+            '  touch "$SUDO_MARKER"\n'
+            '}\n'
+            + function(text, "set_default_shell")
+            + 'set_default_shell\n'
+        )
+        env = {
+            **isolated_env(home),
+            "SHELL_STATE": str(state),
+            "SUDO_MARKER": str(marker),
+        }
+        result = subprocess.run(["bash", "-c", script], env=env, cwd=home, capture_output=True)
+        assert result.returncode == 0 and state.read_text().strip() == "/usr/bin/zsh", result
+        assert marker.exists(), f"{installer}: sudo chsh was not called"
+        marker.unlink()
+
+        result = subprocess.run(["bash", "-c", script], env=env, cwd=home, capture_output=True)
+        assert result.returncode == 0 and not marker.exists(), result
+    print("Ubuntu/Arch automatic default-shell switching and idempotence checks passed")
+
+
+def check_mermaid_policy(home):
+    """Verify sandbox diagnosis and explicit test-only Puppeteer config handling."""
+    home.mkdir()
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    mmdc = bin_dir / "mmdc"
+    mmdc.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -eu\n"
+        "if [[ ${MMDC_SANDBOX_FAIL:-0} == 1 ]]; then\n"
+        "  echo 'FATAL: No usable sandbox!' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "printf '%s\\n' \"$@\" >\"$HOME/mmdc-args\"\n"
+        "out=\n"
+        "while (( $# )); do\n"
+        "  if [[ \"$1\" == -o ]]; then shift; out=$1; fi\n"
+        "  shift\n"
+        "done\n"
+        "printf '<svg/>\\n' >\"$out\"\n"
+    )
+    mmdc.chmod(0o755)
+
+    text = (ROOT / "install_ubuntu_wsl.sh").read_text()
+    functions = (
+        'set -Eeuo pipefail\nMERMAID_VERIFY_ERROR=""\n'
+        + function(text, "verify_mermaid_cli")
+        + function(text, "mermaid_sandbox_unavailable")
+        + function(text, "mermaid_browser_missing")
+        + function(text, "install_mermaid_browser")
+        + function(text, "report_mermaid_error")
+    )
+    env = isolated_env(home)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+    result = subprocess.run(
+        ["bash", "-c", functions + 'if verify_mermaid_cli; then exit 91; fi\nmermaid_sandbox_unavailable\n'],
+        env={**env, "MMDC_SANDBOX_FAIL": "1"},
+        cwd=home,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result
+
+    result = subprocess.run(
+        ["bash", "-c", functions + 'MERMAID_VERIFY_ERROR="Error: Could not find chrome-headless-shell (ver. 1)"\nmermaid_browser_missing\n'],
+        env=env,
+        cwd=home,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result
+
+    mermaid_root = home / "mermaid-root"
+    puppeteer = (
+        mermaid_root
+        / "lib/node_modules/@mermaid-js/mermaid-cli/node_modules/.bin/puppeteer"
+    )
+    puppeteer.parent.mkdir(parents=True)
+    puppeteer.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -eu\n"
+        "printf '%s\\n' \"$@\" >\"$HOME/puppeteer-args\"\n"
+    )
+    puppeteer.chmod(0o755)
+    browser_install = (
+        functions
+        + 'info() { :; }\nerror() { printf "%s\\n" "$*" >&2; }\n'
+        + 'mise() { test "$1" = where; test "$2" = "npm:@mermaid-js/mermaid-cli"; '
+          'printf "%s\\n" "$MERMAID_ROOT"; }\n'
+        + 'install_mermaid_browser\n'
+    )
+    result = subprocess.run(
+        ["bash", "-c", browser_install],
+        env={**env, "MERMAID_ROOT": str(mermaid_root)},
+        cwd=home,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result
+    assert (home / "puppeteer-args").read_text().splitlines() == [
+        "browsers", "install", "chrome-headless-shell"
+    ]
+
+    config = home / "puppeteer.json"
+    config.write_text('{"args":["--no-sandbox"]}\n')
+    result = subprocess.run(
+        ["bash", "-c", functions + 'verify_mermaid_cli\n'],
+        env={**env, "DOTFILES_MMDC_PUPPETEER_CONFIG": str(config)},
+        cwd=home,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result
+    args = (home / "mmdc-args").read_text().splitlines()
+    assert args[:2] == ["-p", str(config)], args
+    print("Mermaid sandbox diagnosis and explicit Puppeteer test-config checks passed")
+
+
+def check_identity_and_source_policy(home):
+    """Verify Git identity is user-owned and local forks become the chezmoi source."""
+    home.mkdir()
+    for installer in INSTALLERS:
+        text = (ROOT / installer).read_text()
+        identity = function(text, "resolve_git_identity")
+        assert "git -C" not in identity and "git log" not in identity, installer
+
+        common = (
+            'set -Eeuo pipefail\n'
+            'info() { :; }\nwarn() { printf "%s\\n" "$*" >&2; }\n'
+            + identity
+            + 'resolve_git_identity\n'
+            + 'printf "%s|%s\\n" "$DOTFILES_RESOLVED_GIT_NAME" "$DOTFILES_RESOLVED_GIT_EMAIL"\n'
+        )
+        env = isolated_env(home)
+
+        result = subprocess.run(
+            ["bash", "-c", common],
+            env={**env, "DOTFILES_GIT_NAME": "Env User", "DOTFILES_GIT_EMAIL": "env@example.invalid"},
+            cwd=home,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0 and result.stdout.strip() == "Env User|env@example.invalid", result
+
+        git_config = home / f"{installer}.gitconfig"
+        subprocess.run(["git", "config", "--file", str(git_config), "user.name", "Global User"], check=True)
+        subprocess.run(
+            ["git", "config", "--file", str(git_config), "user.email", "global@example.invalid"],
+            check=True,
+        )
+        result = subprocess.run(
+            ["bash", "-c", common],
+            env={**env, "GIT_CONFIG_GLOBAL": str(git_config)},
+            cwd=home,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0 and result.stdout.strip() == "Global User|global@example.invalid", result
+
+        result = subprocess.run(
+            ["bash", "-c", common],
+            env={**env, "DOTFILES_GIT_NAME": "Only Name"},
+            cwd=home,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0 and result.stdout.strip() == "|", result
+        assert "跳过 user.name/user.email 配置" in result.stderr, result
+
+        repo = home / f"{installer}.fork"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], env=env, check=True)
+        (repo / ".chezmoi.toml.tmpl").write_text("sourceDir = {{ .chezmoi.sourceDir | quote }}\n")
+        probe = repo / "source-probe.sh"
+        probe.write_text(
+            'set -Eeuo pipefail\n'
+            + function(text, "resolve_dotfiles_source")
+            + 'resolve_dotfiles_source\n'
+            + 'printf "%s|%s\\n" "$DOTFILES_RESOLVED_SOURCE" "$DOTFILES_RESOLVED_REPO"\n'
+        )
+        result = subprocess.run(
+            ["bash", str(probe)],
+            env=env,
+            cwd=home,
+            capture_output=True,
+            text=True,
+        )
+        expected = f"{repo.resolve()}|https://github.com/HFrancisla/dotfiles.git"
+        assert result.returncode == 0 and result.stdout.strip() == expected, result
+
+        custom_source = home / f"{installer}.custom-source"
+        result = subprocess.run(
+            ["bash", str(probe)],
+            env={
+                **env,
+                "DOTFILES_SOURCE_DIR": str(custom_source),
+                "DOTFILES_REPO_URL": "https://example.invalid/fork/dotfiles.git",
+            },
+            cwd=home,
+            capture_output=True,
+            text=True,
+        )
+        expected = f"{custom_source.resolve()}|https://example.invalid/fork/dotfiles.git"
+        assert result.returncode == 0 and result.stdout.strip() == expected, result
+
+    print("Git identity ownership and local-fork/source override checks passed")
 
 
 def check_desktop_local(home):
@@ -295,3 +632,7 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-bootstrap-") as temp:
         check_installer(installer, Path(temp) / installer)
     check_desktop_local(Path(temp) / "desktop")
     check_prerequisites(Path(temp) / "prerequisites")
+    check_homebrew_policy(Path(temp) / "homebrew-policy")
+    check_shell_switch(Path(temp) / "shell-switch")
+    check_mermaid_policy(Path(temp) / "mermaid-policy")
+    check_identity_and_source_policy(Path(temp) / "identity-source")

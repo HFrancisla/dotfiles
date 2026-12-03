@@ -2,6 +2,18 @@
 # Ubuntu / WSL bootstrap。可在仓库中直接执行，也可从 raw URL 管道执行。
 
 set -Eeuo pipefail
+umask 022
+
+SUDO_KEEPALIVE_PID=""
+
+cleanup() {
+	if [[ -n "${SUDO_KEEPALIVE_PID:-}" ]]; then
+		kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+		wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+	fi
+}
+
+trap cleanup EXIT
 
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
 	echo -e "\033[0;31m[ERROR]\033[0m 此脚本需要 Bash 4.4+，当前版本: $BASH_VERSION" >&2
@@ -53,6 +65,24 @@ detect_os() {
 	fi
 }
 
+prepare_sudo() {
+	step "获取管理员权限"
+	info "安装期间需要 sudo 权限；若缓存无效，现在会要求输入一次密码"
+	sudo -v </dev/tty
+	if ! sudo -n true; then
+		error "sudo 凭据无法用于非交互命令；请检查 sudo 时间戳策略"
+		return 1
+	fi
+
+	(
+		while sleep 60; do
+			sudo -n -v >/dev/null 2>&1 || exit 0
+		done
+	) &
+	SUDO_KEEPALIVE_PID=$!
+	success "sudo 授权已就绪"
+}
+
 install_prerequisites() {
 	step "检查基础依赖 (git, curl, zsh, build-essential)"
 
@@ -60,9 +90,13 @@ install_prerequisites() {
 	local prerequisites=(
 		git curl zsh build-essential
 		libreadline-dev libncurses-dev pkgconf
-		procps file bind9-dnsutils gnupg iproute2 openssh-client
+		procps psmisc file bind9-dnsutils gnupg iproute2 openssh-client
 		strace ltrace bpftrace bpfcc-tools bubblewrap
 		gdb postgresql-client less unzip
+		# Puppeteer/Chrome Headless Shell 运行 mmdc 所需动态库。
+		libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libdbus-1-3
+		libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0
+		libasound2t64 libatspi2.0-0t64
 	)
 	local missing=() pkg
 	for pkg in "${prerequisites[@]}"; do
@@ -73,8 +107,8 @@ install_prerequisites() {
 	done
 	if [ ${#missing[@]} -gt 0 ]; then
 		info "安装缺失的基础依赖: ${missing[*]}"
-		sudo apt-get update -qq
-		sudo apt-get install -y -qq "${missing[@]}"
+		sudo -n apt-get update -qq
+		sudo -n apt-get install -y -qq "${missing[@]}"
 	fi
 
 	success "基础依赖已就绪"
@@ -91,8 +125,6 @@ install_homebrew() {
 	else
 		info "正在安装 Homebrew..."
 		installer=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)
-		# 非交互安装需要可用的 sudo 凭据。
-		sudo -v
 		NONINTERACTIVE=1 /bin/bash -c "$installer"
 		brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
 	fi
@@ -107,8 +139,11 @@ install_homebrew() {
 install_packages() {
 	step "安装核心工具包"
 
-	info "更新 Homebrew 软件源..."
-	brew update --quiet
+	# Homebrew 7 默认询问安装确认；bootstrap 必须保持非交互。
+	# 限制并发下载，避免大量 GHCR 连接导致瞬时 TLS 失败。
+	export HOMEBREW_NO_ASK=1
+	export HOMEBREW_NO_AUTO_UPDATE=1
+	export HOMEBREW_DOWNLOAD_CONCURRENCY="${HOMEBREW_DOWNLOAD_CONCURRENCY:-8}"
 
 	local CORE_PACKAGES=(
 		chezmoi
@@ -204,14 +239,47 @@ install_packages() {
 	done
 
 	if [ ${#to_install[@]} -eq 0 ]; then
-		info "所有核心工具包已是最新，跳过安装"
+		info "所有核心工具包均已安装，跳过 Homebrew 更新与安装"
 	else
+		info "检测到 ${#to_install[@]} 个缺失包，更新 Homebrew 软件源..."
+		local update_attempt update_rc=1
+		for update_attempt in 1 2 3; do
+			if brew update --quiet; then
+				update_rc=0
+				break
+			else
+				update_rc=$?
+			fi
+			if (( update_attempt < 3 )); then
+				warn "Homebrew 更新失败 (退出码: $update_rc)，重试 $((update_attempt + 1))/3..."
+				sleep 2
+			fi
+		done
+		if (( update_rc != 0 )); then
+			error "Homebrew 更新失败 (退出码: $update_rc)"
+			return "$update_rc"
+		fi
+
 		info "使用 brew 安装 ${#to_install[@]} 个缺失的包..."
 		if ! brew install "${to_install[@]}"; then
-			warn "部分包可能安装失败，尝试逐个安装..."
-			local failed=()
+			warn "批量安装未完成，逐个重试失败或缺失的包..."
+			local failed=() install_attempt
 			for pkg in "${to_install[@]}"; do
-				if ! brew install "$pkg"; then
+				if brew list "$pkg" &>/dev/null; then
+					continue
+				fi
+				local installed=false
+				for install_attempt in 1 2 3; do
+					if brew install "$pkg"; then
+						installed=true
+						break
+					fi
+					if (( install_attempt < 3 )); then
+						warn "$pkg 安装失败，重试 $((install_attempt + 1))/3..."
+						sleep 2
+					fi
+				done
+				if ! $installed; then
 					failed+=("$pkg")
 				fi
 			done
@@ -252,6 +320,74 @@ setup_runtime_dirs() {
 	success "运行时目录已就绪"
 }
 
+MERMAID_VERIFY_ERROR=""
+
+verify_mermaid_cli() {
+	local mermaid_dir log_file rc=0
+	local -a mmdc_args=()
+	MERMAID_VERIFY_ERROR=""
+
+	if ! type -P mmdc &>/dev/null; then
+		MERMAID_VERIFY_ERROR="mmdc 命令不存在"
+		return 1
+	fi
+
+	if [[ -n "${DOTFILES_MMDC_PUPPETEER_CONFIG:-}" ]]; then
+		if [[ ! -r "$DOTFILES_MMDC_PUPPETEER_CONFIG" ]]; then
+			MERMAID_VERIFY_ERROR="Puppeteer 配置不可读: $DOTFILES_MMDC_PUPPETEER_CONFIG"
+			return 1
+		fi
+		mmdc_args=(-p "$DOTFILES_MMDC_PUPPETEER_CONFIG")
+	fi
+
+	mermaid_dir=$(mktemp -d)
+	log_file="$mermaid_dir/stderr.log"
+	printf 'graph TD\n  A-->B\n' >"$mermaid_dir/probe.mmd"
+	mmdc "${mmdc_args[@]}" -i "$mermaid_dir/probe.mmd" -o "$mermaid_dir/probe.svg" \
+		>/dev/null 2>"$log_file" || rc=$?
+	if (( rc == 0 )) && [[ ! -s "$mermaid_dir/probe.svg" ]]; then
+		rc=1
+		printf '%s\n' "mmdc 返回成功但未生成 SVG" >"$log_file"
+	fi
+	if (( rc != 0 )); then
+		MERMAID_VERIFY_ERROR=$(tail -n 20 "$log_file")
+	fi
+	rm -rf -- "$mermaid_dir"
+	return "$rc"
+}
+
+mermaid_sandbox_unavailable() {
+	printf '%s\n' "$MERMAID_VERIFY_ERROR" |
+		grep -qiE 'No usable sandbox|Failed to move to new namespace|Operation not permitted.*namespace'
+}
+
+mermaid_browser_missing() {
+	printf '%s\n' "$MERMAID_VERIFY_ERROR" |
+		grep -qiE 'Could not find (chrome|chrome-headless-shell)|did not perform an installation before running'
+}
+
+install_mermaid_browser() {
+	local mermaid_root puppeteer_cli
+	if ! mermaid_root=$(mise where 'npm:@mermaid-js/mermaid-cli' 2>/dev/null); then
+		error "无法定位 Mermaid CLI 安装目录"
+		return 1
+	fi
+	puppeteer_cli="$mermaid_root/lib/node_modules/@mermaid-js/mermaid-cli/node_modules/.bin/puppeteer"
+	if [[ ! -x "$puppeteer_cli" ]]; then
+		error "Mermaid CLI 内置 Puppeteer 命令不存在: $puppeteer_cli"
+		return 1
+	fi
+
+	info "安装 Mermaid CLI 所需的 chrome-headless-shell..."
+	timeout --signal=TERM --kill-after=30s 10m "$puppeteer_cli" browsers install chrome-headless-shell
+}
+
+report_mermaid_error() {
+	if [[ -n "$MERMAID_VERIFY_ERROR" ]]; then
+		printf '%s\n' "$MERMAID_VERIFY_ERROR" | sed 's/^/    /' >&2
+	fi
+}
+
 setup_mise() {
 	step "初始化 mise 运行时和 CLI 工具"
 
@@ -264,15 +400,75 @@ setup_mise() {
 	# 保留 mise 的 Node.js 签名校验，不设置 MISE_NODE_VERIFY=false。
 	# 全局配置只有静态 tools/settings，不需要 trust；直接安装所有配置工具。
 	info "安装 mise 配置的运行时和 CLI 工具..."
-	if ! PATH="/usr/bin:$PATH" MISE_NODE_VERIFY=true MISE_NODE_GPG_VERIFY=true mise install --yes; then
-		error "mise 工具安装失败"
-		return 1
+	local attempt install_rc=1
+	for attempt in 1 2; do
+		if PATH="/usr/bin:$PATH" \
+			MISE_NODE_VERIFY=true MISE_NODE_GPG_VERIFY=true \
+			MISE_JOBS=1 MISE_HTTP_TIMEOUT=30s MISE_HTTP_DOWNLOAD_TIMEOUT=10m MISE_HTTP_RETRIES=5 \
+			timeout --signal=TERM --kill-after=30s 20m mise install --yes --jobs 1; then
+			install_rc=0
+			break
+		else
+			install_rc=$?
+		fi
+		if (( attempt == 1 )); then
+			warn "mise 安装未完成 (退出码: $install_rc)，重试一次..."
+		fi
+	done
+	if (( install_rc != 0 )); then
+		error "mise 工具安装失败 (退出码: $install_rc)"
+		return "$install_rc"
 	fi
 	mise reshim
 	# 非交互式 Bash 不依赖 PROMPT_COMMAND；安装后一次性加载实际工具环境。
 	local mise_env
 	mise_env=$(mise env -s bash)
 	eval "$mise_env"
+	# npm backend 可能安装了 Mermaid CLI 但未留下 Puppeteer 浏览器缓存。
+	# 缺浏览器时使用该 Mermaid CLI 自带的 Puppeteer 精确安装匹配版本；
+	# Docker 的 Chromium sandbox 限制仍不视为安装损坏，也不在真实系统自动降级。
+	if ! verify_mermaid_cli; then
+		if mermaid_sandbox_unavailable; then
+			error "mmdc 当前环境无法使用 Chromium sandbox；不自动启用 --no-sandbox"
+			report_mermaid_error
+			return 1
+		fi
+
+		if mermaid_browser_missing; then
+			warn "mmdc 缺少 Puppeteer 浏览器，正在补装..."
+			if ! install_mermaid_browser; then
+				error "Mermaid CLI 浏览器安装失败"
+				return 1
+			fi
+		else
+			warn "mmdc 浏览器运行环境不可用，重新安装 Mermaid CLI..."
+			if ! MISE_JOBS=1 MISE_HTTP_TIMEOUT=30s MISE_HTTP_DOWNLOAD_TIMEOUT=10m MISE_HTTP_RETRIES=5 \
+				timeout --signal=TERM --kill-after=30s 10m mise install --yes --jobs 1 --force 'npm:@mermaid-js/mermaid-cli'; then
+				error "Mermaid CLI 浏览器运行环境修复失败"
+				return 1
+			fi
+			mise reshim
+		fi
+
+		# 强制重装 CLI 后也可能需要单独补齐 Puppeteer 浏览器。
+		if ! verify_mermaid_cli && mermaid_browser_missing; then
+			warn "Mermaid CLI 已安装但浏览器仍缺失，正在补装..."
+			if ! install_mermaid_browser; then
+				error "Mermaid CLI 浏览器安装失败"
+				return 1
+			fi
+		fi
+
+		if ! verify_mermaid_cli; then
+			if mermaid_sandbox_unavailable; then
+				error "mmdc 当前环境无法使用 Chromium sandbox；不自动启用 --no-sandbox"
+			else
+				error "mmdc 安装完成但浏览器渲染仍失败"
+			fi
+			report_mermaid_error
+			return 1
+		fi
+	fi
 	# mise 自带 LuaRocks，校验其解释器版本，避免系统 LuaRocks 指向其他 Lua。
 	if [[ "$(mise exec -- lua -e 'print(_VERSION)')" != "Lua 5.1" ]] ||
 	   [[ "$(mise exec -- luarocks config lua_version)" != "5.1" ]]; then
@@ -296,9 +492,10 @@ install_rustup() {
 	if command -v rustup &>/dev/null; then
 		info "Rustup 已安装"
 	else
-		info "正在安装 Rustup (使用 USTC 镜像加速)..."
-		export RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static
-		export RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup
+		info "正在安装 Rustup..."
+		# 尊重调用环境已有的 Rustup 源；未指定时保留当前 USTC 默认加速源。
+		export RUSTUP_DIST_SERVER="${RUSTUP_DIST_SERVER:-https://mirrors.ustc.edu.cn/rust-static}"
+		export RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT:-https://mirrors.ustc.edu.cn/rust-static/rustup}"
 		local installer
 		installer=$(curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs)
 		sh -s -- -y --no-modify-path <<<"$installer"
@@ -429,17 +626,112 @@ install_tpm() {
 	fi
 }
 
+resolve_git_identity() {
+	local name="${DOTFILES_GIT_NAME:-}" email="${DOTFILES_GIT_EMAIL:-}"
+
+	if [[ -z "$name" ]]; then
+		name=$(git config --global --get user.name 2>/dev/null || true)
+	fi
+	if [[ -z "$email" ]]; then
+		email=$(git config --global --get user.email 2>/dev/null || true)
+	fi
+
+	# Git identity 必须属于当前用户，不能从 dotfiles 仓库作者反推。
+	# 信息不完整时保持为空，让 Git 在真正提交时再由用户配置。
+	if [[ -z "$name" || -z "$email" ]]; then
+		warn "未检测到完整 Git identity；跳过 user.name/user.email 配置"
+		name=""
+		email=""
+	else
+		info "使用当前用户已有的 Git identity"
+	fi
+
+	DOTFILES_RESOLVED_GIT_NAME="$name"
+	DOTFILES_RESOLVED_GIT_EMAIL="$email"
+}
+
+resolve_dotfiles_source() {
+	local source="${DOTFILES_SOURCE_DIR:-}"
+	local repo="${DOTFILES_REPO_URL:-https://github.com/HFrancisla/dotfiles.git}"
+	local script_dir repo_root
+
+	# 直接从已 clone/fork 的仓库运行时，优先把当前仓库作为唯一 chezmoi source。
+	if [[ -z "$source" && -f "${BASH_SOURCE[0]}" ]]; then
+		script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+		repo_root=$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || true)
+		if [[ -n "$repo_root" && -f "$repo_root/.chezmoi.toml.tmpl" ]]; then
+			source="$repo_root"
+		fi
+	fi
+
+	# raw URL 执行时没有本地仓库上下文，保留当前个人工作区布局作为默认值。
+	if [[ -z "$source" ]]; then
+		source="$HOME/workspace/personal/dotfiles"
+	fi
+
+	DOTFILES_RESOLVED_SOURCE=$(realpath -m "$source")
+	DOTFILES_RESOLVED_REPO="$repo"
+}
+
+backup_managed_targets() {
+	if [[ "${DOTFILES_BACKUP_EXISTING:-1}" == 0 ]]; then
+		warn "已通过 DOTFILES_BACKUP_EXISTING=0 禁用应用前备份"
+		return 0
+	fi
+
+	local backup_base="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/backups"
+	local backup_root managed_list target rel backed_up=false
+	backup_root="$backup_base/$(date +%Y%m%d%H%M%S)-$$"
+	managed_list=$(mktemp)
+
+	if ! chezmoi managed --include=files,symlinks --path-style=absolute --nul-path-separator >"$managed_list"; then
+		rm -f -- "$managed_list"
+		error "无法枚举 chezmoi 受管目标，停止应用"
+		return 1
+	fi
+
+	while IFS= read -r -d '' target; do
+		if [[ ! -e "$target" && ! -L "$target" ]]; then
+			continue
+		fi
+		case "$target" in
+			"$HOME"/*) rel="${target#"$HOME"/}" ;;
+			*)
+				warn "跳过 HOME 之外的受管目标备份: $target"
+				continue
+				;;
+		esac
+
+		if ! $backed_up; then
+			install -d -m 700 "$backup_base" "$backup_root"
+			backed_up=true
+		fi
+		install -d -m 700 "$backup_root/$(dirname "$rel")"
+		if ! cp -a -- "$target" "$backup_root/$rel"; then
+			rm -f -- "$managed_list"
+			error "备份受管目标失败: $target"
+			return 1
+		fi
+	done <"$managed_list"
+	rm -f -- "$managed_list"
+
+	if $backed_up; then
+		success "已备份现有受管文件: $backup_root"
+	else
+		info "没有需要备份的现有受管文件"
+	fi
+}
 apply_dotfiles() {
 	step "使用 chezmoi 应用 dotfiles"
 
-	local CHEZMOI_SOURCE="$HOME/workspace/personal/dotfiles"
-	local DOTFILES_REPO="https://github.com/HFrancisla/dotfiles.git"
+	resolve_dotfiles_source
+	local CHEZMOI_SOURCE="$DOTFILES_RESOLVED_SOURCE"
+	local DOTFILES_REPO="$DOTFILES_RESOLVED_REPO"
 
 	# 开发仓库本身就是唯一的 chezmoi source，不再维护 ~/.local/share/chezmoi 的第二份 clone。
 	if [ ! -e "$CHEZMOI_SOURCE/.git" ]; then
 		info "正在克隆 dotfiles 开发仓库到: $CHEZMOI_SOURCE"
 
-		# 如果存在非 Git 目录，先备份以防冲突
 		if [ -d "$CHEZMOI_SOURCE" ]; then
 			local backup_name
 			backup_name="${CHEZMOI_SOURCE}.bak.$(date +%Y%m%d%H%M%S)"
@@ -448,17 +740,21 @@ apply_dotfiles() {
 		fi
 
 		mkdir -p "$(dirname "$CHEZMOI_SOURCE")"
-		chezmoi init --source "$CHEZMOI_SOURCE" "$DOTFILES_REPO"
-		success "dotfiles 开发仓库已由 chezmoi 初始化"
+		git clone "$DOTFILES_REPO" "$CHEZMOI_SOURCE"
+		success "dotfiles 开发仓库克隆完成"
 	else
 		info "使用已有 dotfiles 开发仓库；不自动 pull/rebase 或修改 Git 工作区"
 		git -C "$CHEZMOI_SOURCE" rev-parse --is-inside-work-tree >/dev/null
-		# 重新渲染 chezmoi 配置，确保 sourceDir 与当前开发仓库一致。
-		chezmoi init --source "$CHEZMOI_SOURCE"
-		success "已绑定现有本地 dotfiles 仓库"
 	fi
 
-	if [ "$(chezmoi source-path)" != "$CHEZMOI_SOURCE" ]; then
+	resolve_git_identity
+	# 显式提供 promptString 数据并关闭 TTY，首次初始化也不会中途询问 Git 身份。
+	chezmoi init --source "$CHEZMOI_SOURCE" --no-tty \
+		--promptString "Git 提交者姓名=$DOTFILES_RESOLVED_GIT_NAME" \
+		--promptString "Git 提交者邮箱=$DOTFILES_RESOLVED_GIT_EMAIL"
+	success "已绑定本地 dotfiles 仓库"
+
+	if [ "$(readlink -f "$(chezmoi source-path)")" != "$(readlink -f "$CHEZMOI_SOURCE")" ]; then
 		error "chezmoi sourceDir 未正确指向开发仓库: $(chezmoi source-path)"
 		return 1
 	fi
@@ -466,8 +762,7 @@ apply_dotfiles() {
 
 	info "应用 dotfiles (diff 预览)..."
 	local diff_output
-	# 捕获 diff 时禁用交互式分页器；诊断信息保留在 stderr。
-	if ! diff_output=$(chezmoi diff --no-pager --color=false); then
+	if ! diff_output=$(chezmoi diff --no-tty --no-pager --color=false); then
 		error "chezmoi diff 失败，停止部署以避免基于无效配置继续执行"
 		return 1
 	fi
@@ -476,19 +771,14 @@ apply_dotfiles() {
 		info "没有检测到差异 (当前配置已经是最新的)"
 	else
 		printf '%s\n\n' "$diff_output"
-		echo -e "${YELLOW}${BOLD}即将应用以上更改到家目录。${NC}"
-		local confirm
-		if ! read -rp "是否继续? [y/N] " confirm </dev/tty || [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-			error "已取消 dotfiles 应用；后续步骤依赖已应用的配置，因此停止部署"
-			return 1
-		fi
+		info "检测到 dotfiles 变更，自动应用到家目录"
+		backup_managed_targets
 	fi
 
-	# 保留 chezmoi 的冲突确认，但禁止 apply 的详细输出进入分页器。
-	chezmoi apply -v --no-pager --color=false
-	# 跳过冲突文件时 apply 也可能返回成功；必须验证实际部署结果。
-	if ! chezmoi verify --no-pager --color=false; then
-		error "dotfiles 未完全应用，请处理剩余差异后重试"
+	# source 仓库是唯一真源；安装流程不进入冲突 TUI，直接同步受管目标。
+	chezmoi apply -v --force --no-tty --no-pager --color=false
+	if ! chezmoi verify --no-tty --no-pager --color=false; then
+		error "dotfiles 未完全应用，请检查剩余差异后重试"
 		return 1
 	fi
 	success "Dotfiles 已成功应用"
@@ -511,8 +801,9 @@ install_yazi_plugins() {
 set_default_shell() {
 	step "检查默认 Shell"
 
-	local current_shell zsh_path=/usr/bin/zsh confirm
-	current_shell=$(getent passwd "$(id -un)" | cut -d: -f7)
+	local current_shell zsh_path=/usr/bin/zsh username
+	username=$(id -un)
+	current_shell=$(getent passwd "$username" | cut -d: -f7)
 	if [ ! -x "$zsh_path" ] || [ -z "$current_shell" ]; then
 		error "无法确定系统 Zsh 或当前登录 Shell"
 		return 1
@@ -523,23 +814,20 @@ set_default_shell() {
 		return 0
 	fi
 
-	echo -e "${YELLOW}当前默认 Shell: ${current_shell}${NC}"
-	if ! read -rp "是否将默认 Shell 切换为 Zsh? [Y/n] " confirm </dev/tty; then
-		warn "未收到确认，跳过 Shell 切换"
-		return 0
+	info "当前默认 Shell: $current_shell；自动切换为 $zsh_path"
+	if ! grep -Fxq "$zsh_path" /etc/shells; then
+		info "将 $zsh_path 添加到 /etc/shells ..."
+		printf '%s\n' "$zsh_path" | sudo -n tee -a /etc/shells >/dev/null
 	fi
-	confirm=${confirm:-Y}
 
-	if [[ "$confirm" =~ ^[Yy]$ ]]; then
-		if ! grep -Fxq "$zsh_path" /etc/shells; then
-			info "将 $zsh_path 添加到 /etc/shells ..."
-			printf '%s\n' "$zsh_path" | sudo tee -a /etc/shells >/dev/null
-		fi
-		chsh -s "$zsh_path"
-		success "默认 Shell 已切换为 Zsh (重新登录后生效)"
-	else
-		warn "已跳过 Shell 切换，你可以稍后执行: chsh -s $zsh_path"
+	sudo -n chsh -s "$zsh_path" "$username"
+	current_shell=$(getent passwd "$username" | cut -d: -f7)
+	if [ "$(readlink -f "$current_shell")" != "$(readlink -f "$zsh_path")" ]; then
+		error "默认 Shell 切换失败: $current_shell"
+		return 1
 	fi
+
+	success "默认 Shell 已切换为 Zsh (重新登录后生效)"
 }
 
 install_tmux_plugins() {
@@ -591,7 +879,7 @@ post_install_check() {
 
 	for tool in "${tools[@]}"; do
 		local resolved
-		resolved=$(command -v "$tool" 2>/dev/null) || resolved=""
+		resolved=$(type -P "$tool" 2>/dev/null) || resolved=""
 		if [[ "$resolved" == */mise/shims/* ]]; then
 			resolved=$(mise which "$tool" 2>/dev/null) || resolved=""
 		fi
@@ -607,7 +895,7 @@ post_install_check() {
 		IFS='|' read -ra cmds <<<"$entry"
 		local found=false found_cmd=""
 		for cmd in "${cmds[@]}"; do
-			if command -v "$cmd" &>/dev/null; then
+			if type -P "$cmd" &>/dev/null; then
 				found=true
 				found_cmd="$cmd"
 				break
@@ -620,6 +908,23 @@ post_install_check() {
 			all_ok=false
 		fi
 	done
+
+	if type -P mmdc &>/dev/null; then
+		if verify_mermaid_cli; then
+			printf "  %-18s ${GREEN}✓ 渲染正常${NC}\n" "mmdc-render"
+		else
+			printf "  %-18s ${RED}✗ 浏览器渲染失败${NC}\n" "mmdc-render"
+			report_mermaid_error
+			all_ok=false
+		fi
+	fi
+
+	if timeout 20s nvim --headless --clean +qa >/dev/null 2>&1; then
+		printf "  %-18s ${GREEN}✓ 可启动${NC}\n" "nvim-headless"
+	else
+		printf "  %-18s ${RED}✗ 启动失败${NC}\n" "nvim-headless"
+		all_ok=false
+	fi
 
 	echo ""
 	if $all_ok; then
@@ -661,6 +966,7 @@ main() {
 	echo ""
 
 	detect_os
+	prepare_sudo
 	# 与 .zshenv 的固定 XDG 布局一致，且不加载调用目录的项目级 mise 配置。
 	export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
 	export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
@@ -688,4 +994,4 @@ if ! ( : </dev/tty ) 2>/dev/null; then
 	error "安装需要可用的交互式终端 (TTY)，请在终端中运行"
 	exit 1
 fi
-main "$@" </dev/tty
+main "$@" </dev/null

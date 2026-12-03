@@ -1,7 +1,9 @@
+{{- if and .name .email }}
 [user]
     name  = {{ .name | quote }}
     email = {{ .email | quote }}
 
+{{- end }}
 [core]
     excludesfile = ~/.config/git/ignore
 

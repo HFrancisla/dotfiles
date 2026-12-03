@@ -9,18 +9,18 @@ install*.sh
 
 # Neovim 本机状态
 .config/nvim/lazy-lock.json
-.config/nvim/lua/plugins/example.lua
 .config/nvim/.neoconf.json
 .config/nvim/.netrwhist
 .config/nvim/undo/
 .config/nvim/spell/*.add.spl
 
-# Shell 状态
+# Shell 状态与第三方运行时
 .config/zsh/.zsh_history
 .zsh_history
 .local/state/zsh/
 .config/zsh/.zcompdump*
 .zcompdump*
+.oh-my-zsh/
 
 # 数据库客户端状态
 .local/state/postgresql/
@@ -72,6 +72,11 @@ Desktop.ini
 
 # TPM 运行时
 .config/tmux/plugins/
+
+# Yazi 运行时
+.config/yazi/plugins/
+.config/yazi/flavors/
+.config/yazi/bookmark
 
 # SSH 运行时与私钥
 .ssh/known_hosts
