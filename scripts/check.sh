@@ -236,8 +236,8 @@ grep -Fq 'hl.env("XMODIFIERS", "@im=fcitx")' "$a/.config/hypr/hyprland.lua"
 grep -Fq 'hl.env("QT_IM_MODULE", "fcitx")' "$a/.config/hypr/hyprland.lua"
 ! grep -Fq 'ELECTRON_OZONE_PLATFORM_HINT' "$a/.config/hypr/hyprland.lua"
 ! grep -Fq 'hl.env("OZONE_PLATFORM"' "$a/.config/hypr/hyprland.lua"
-grep -qx -- '--ozone-platform=wayland' "$a/.config/chrome-flags.conf"
 grep -qx -- '--enable-wayland-ime' "$a/.config/chrome-flags.conf"
+! grep -q -- '--ozone-platform=wayland' "$a/.config/chrome-flags.conf"
 ! grep -q '^[[:space:]]*#' "$a/.config/chrome-flags.conf"
 "${ubuntu[@]}" apply --no-pager --color=false
 "${arch[@]}" apply --no-pager --color=false

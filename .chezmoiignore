@@ -4,7 +4,7 @@ LICENSE
 .github/
 .gitignore
 scripts/
-docs/
+legacy/
 install*.sh
 
 # Neovim 本机状态
