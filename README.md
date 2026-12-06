@@ -52,7 +52,7 @@ AGY 的 `agy`、`agy1`、`agy2` 默认使用 `--dangerously-skip-permissions` �
 
 系统包管理器提供基础工具链，Ubuntu 的 Homebrew 提供通用 CLI，mise 管理 Node、Go、Java、Lua、uv 等全局开发工具，uv 管理 Python 解释器及独立 CLI，Rustup 管理 Rust。全局 uv CLI 安装清单集中在 `common.sh` 的 `setup_uv_tools()`。全局 Python 使用 uv 原生 `uv python install --default cpython` 管理。默认使用 PyPI，需要镜像时按环境设置 `UV_DEFAULT_INDEX`。
 
-全局 npm 工具通过 mise 内置 aube 安装器管理。`~/.config/mise/mise.lock` 与 `locks/` 固定工具版本、制品元数据和 npm 完整依赖图，bootstrap 使用 `mise install --locked` 安装。更新并验证全局工具后，执行 `chezmoi add ~/.config/mise/mise.lock`，再执行 `chezmoi forget --force ~/.config/mise/locks && chezmoi add --recursive --exact ~/.config/mise/locks` 重建 source 侧 sidecar 快照（需要先 forget，避免残留旧版本）。随后检查 Git diff，锁与 sidecar 一起提交；若同步中断，重新执行同步命令。不要使用 mise 所管理工具的自身 updater；Pi 仅用 `pi update` 更新扩展。
+全局 npm 工具通过 mise 内置 aube 安装器管理。`~/.config/mise/mise.lock` 与 `locks/` 固定工具版本、制品元数据和 npm 完整依赖图，bootstrap 先使用 `mise lock --check --global` 校验，再使用 `mise install --locked` 安装。更新并验证全局工具后（先执行 `mise lock --check --global`），执行 `chezmoi add ~/.config/mise/mise.lock`，再执行 `chezmoi forget --force ~/.config/mise/locks && chezmoi add --recursive --exact ~/.config/mise/locks` 重建 source 侧 sidecar 快照（需要先 forget，避免残留旧版本）。随后检查 Git diff，锁与 sidecar 一起提交；若同步中断，重新执行同步命令。不要使用 mise 所管理工具的自身 updater；Pi 仅用 `pi update` 更新扩展。
 
 Mermaid 暂时设置了 70 天最小发布时间，以避开当前较新的 Puppeteer 依赖图触发 aube no-downgrade 信任策略的问题；只有确认新的依赖图无需例外即可通过后再移除该限制。
 
@@ -60,4 +60,4 @@ Zsh 自定义函数与 alias 集中在 `alias.zsh.tmpl` 和 `dot_zshrc`，仅较
 
 ## 验证
 
-执行 `bash scripts/check/all.sh`，按静态检查、bootstrap 行为、配置渲染、数据库、GPU、Zsh、应用配置七组运行回归。统一 Shell 测试入口与 Python 安装行为测试保留原有验证覆盖，并模拟更新阶段失败。检查过程不需要 root，不安装软件包，也不操作硬件。桌面驱动、Wayland、音频和 Kanata 仍需在目标 Arch 机器上做最终实机验证。
+执行 `bash scripts/check/all.sh`，按静态检查、bootstrap 行为、配置渲染、数据库、GPU、Zsh、应用配置七组运行回归。统一 Shell 测试入口与 Python 安装行为测试保留原有验证覆盖，并模拟更新阶段失败。mise 部分在隔离的空安装目录执行原生锁校验及锁定安装预检，不依赖本机已安装的工具。检查过程不需要 root，不安装软件包，也不操作硬件。桌面驱动、Wayland、音频和 Kanata 仍需在目标 Arch 机器上做最终实机验证。

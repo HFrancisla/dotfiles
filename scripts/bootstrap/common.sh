@@ -145,7 +145,12 @@ setup_mise() {
 	local mise_path="$PATH"
 	if [[ "$DOTFILES_PLATFORM" == ubuntu ]]; then mise_path="/usr/bin:$PATH"; fi
 
-	# 全局配置只有静态 tools/settings，不需要 trust；直接安装所有配置工具。
+	# 锁记录不匹配或依赖快照损坏时直接失败，避免无意义的安装重试。
+	if ! PATH="$mise_path" mise lock --check --global; then
+		error "mise 锁文件校验失败，请检查当前配置与锁文件"
+		return 1
+	fi
+
 	info "安装 mise 配置的运行时和 CLI 工具..."
 	local attempt install_rc=1
 	for attempt in 1 2; do

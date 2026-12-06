@@ -11,7 +11,7 @@ uv = "latest"
 # 暂时延迟 Mermaid 更新，避免当前 Puppeteer 依赖的信任降级。
 "npm:@mermaid-js/mermaid-cli" = { version = "latest", minimum_release_age = "70d", allow_builds = ["puppeteer"] }
 
-opencode = "latest"
+opencode = { version = "latest", version_prefix = "v" }
 "npm:@earendil-works/pi-coding-agent" = "latest"
 "npm:@voyager-crew/cli" = "latest"
 "npm:@getpaseo/cli" = "latest"

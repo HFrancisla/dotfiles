@@ -226,7 +226,12 @@ def check_installer(name, home):
 verify_mermaid_cli() { return 0; }
 mise() {
     case "$1" in
+        lock)
+            test "$#" = 3 && test "$2" = --check && test "$3" = --global || return 95
+            test "${MISE_LOCK_FAIL:-0}" = 0 || return 96
+            ;;
         install)
+            printf 'install\\n' >> "$HOME/mise-calls"
             test "$2" = --locked && test "$3" = --yes && test "$4" = --jobs && test "$5" = 1 || return 92
             test "$MISE_JOBS" = 1 && test "$MISE_HTTP_TIMEOUT" = 30s || return 93
             test "$MISE_HTTP_DOWNLOAD_TIMEOUT" = 10m && test "$MISE_HTTP_RETRIES" = 5 || return 94
@@ -253,6 +258,12 @@ mise() {
         ["bash", "-c", mise_mock], check=False, env={**env, "MISE_ENV_FAIL": "1"}, cwd=home, capture_output=True
     )
     assert result.returncode == 23, result
+    calls = (home / "mise-calls").read_bytes()
+    result = subprocess.run(
+        ["bash", "-c", mise_mock], check=False, env={**env, "MISE_LOCK_FAIL": "1"}, cwd=home, capture_output=True
+    )
+    assert result.returncode == 1 and "mise 锁文件校验失败" in result.stderr.decode(), result
+    assert (home / "mise-calls").read_bytes() == calls, "invalid lock must not start installation"
 
     # uv owns the development Python runtime. The installer must read the
     # deployed latest-stable CPython request, install default python/python3

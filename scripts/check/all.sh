@@ -254,28 +254,34 @@ git config --file "$tmp/git-empty-identity.conf" --get core.pager >/dev/null
 u="$tmp/home"
 a="$tmp/home-arch"
 for dest in "$u" "$a"; do
+    # Native validation runs against the rendered configuration, not installed host tools.
+    (
+        cd "$dest"
+        export HOME="$dest" XDG_CONFIG_HOME="$dest/.config"
+        export MISE_GLOBAL_CONFIG_FILE="$dest/.config/mise/config.toml"
+        export MISE_DATA_DIR="$dest/.local/share/mise" MISE_CACHE_DIR="$tmp/mise-cache"
+        export MISE_TRUSTED_CONFIG_PATHS="$dest"
+        mise lock --check --global
+        mise install --locked --dry-run
+    )
     python3 - "$dest/.config/mise" <<'PYLOCK'
-import json, pathlib, sys, tomllib
+import pathlib, sys, tomllib
 root = pathlib.Path(sys.argv[1])
-config = tomllib.loads((root / 'config.toml').read_text())
-lock = tomllib.loads((root / 'mise.lock').read_text())
-assert lock['lockfile_version'] >= 2, lock['lockfile_version']
-assert set(config['tools']) == set(lock['tools']), lock['tools'].keys()
+config = tomllib.loads((root / 'config.toml').read_text())['tools']
+lock = tomllib.loads((root / 'mise.lock').read_text())['tools']
+# Repository policy: one locked version per declared tool; no unreferenced graphs.
+assert set(config) == set(lock), lock.keys()
 sidecars = set()
-for tool, request in config['tools'].items():
-    specifier = request if isinstance(request, str) else request['version']
-    entries = lock['tools'][tool]
+for tool, entries in lock.items():
     assert len(entries) == 1, (tool, entries)
     entry = entries[0]
-    assert specifier in entry['specifiers'], (tool, entry)
+    options = entry.get('options', {})
+    if 'version_prefix' in options:
+        assert isinstance(config[tool], dict), (tool, options)
+        assert config[tool].get('version_prefix') == options['version_prefix'], (tool, options)
     if entry['backend'].startswith('npm:'):
-        graph = entry['aube']
-        path = root / graph['path']
-        assert path.is_relative_to(root / 'locks'), graph
-        assert graph['digest'].startswith('sha256:') and len(graph['digest']) == 71, graph
-        manifest = json.loads((path / 'package.json').read_text())
-        assert manifest['dependencies'][entry['backend'].removeprefix('npm:')] == entry['version'], entry
-        assert (path / 'aube-lock.yaml').stat().st_size > 0, path
+        path = root / entry['aube']['path']
+        assert path.is_relative_to(root / 'locks'), path
         sidecars.add(path)
 assert sidecars == {p.parent for p in (root / 'locks').rglob('aube-lock.yaml')}, sidecars
 PYLOCK
