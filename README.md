@@ -48,7 +48,7 @@ AGY 的 `agy`、`agy1`、`agy2` 默认使用 `--dangerously-skip-permissions` �
 
 ## 日常维护
 
-`sysup` 是 Zsh 更新函数，按平台升级系统包、Homebrew（Ubuntu）、mise 全局工具、uv CLI 和 Rust。各管理器独立执行，APT 索引失败时跳过 APT 升级，其他阶段仍继续；最终汇总失败并返回非零状态。使用 `uv tool list`、`chezmoi verify` 等原生命令检查日常状态，bootstrap 自带运行时归属验证。
+`sysup` 是 Zsh 更新函数，按平台升级系统包、Homebrew（Ubuntu）、mise 全局工具、uv CLI 和 Rust。各管理器独立执行，APT 索引失败时跳过 APT 升级，其他阶段仍继续；仅在有失败时输出失败汇总并返回非零状态，全部成功时不额外输出汇总。使用 `uv tool list`、`chezmoi verify` 等原生命令检查日常状态，bootstrap 自带运行时归属验证。
 
 系统包管理器提供基础工具链，Ubuntu 的 Homebrew 提供通用 CLI，mise 管理 Node、Go、Java、Lua、uv 等全局开发工具，uv 管理 Python 解释器及独立 CLI，Rustup 管理 Rust。全局 uv CLI 安装清单集中在 `common.sh` 的 `setup_uv_tools()`。全局 Python 使用 uv 原生 `uv python install --default cpython` 管理。默认使用 PyPI，需要镜像时按环境设置 `UV_DEFAULT_INDEX`。
 

@@ -393,10 +393,15 @@ for dest in "$u" "$a"; do
             else
                 [[ "$calls" == *"yay -Syu"* ]] || exit 1
             fi
+            [[ "$output" != *"Success:"* ]] || exit 1
             if [[ "$FAIL" == "uv tool upgrade --all" ]]; then
-                [[ $rc == 1 && "$output" == *"uv tools (42)"* ]] || exit 1
-            elif [[ -z "$FAIL" || "$3" == arch ]]; then
-                [[ $rc == 0 ]] || exit 1
+                [[ $rc == 1 && "$output" == *"Failed: uv tools (42)" ]] || exit 1
+            elif [[ "$3" == ubuntu && "$FAIL" == sudo* ]]; then
+                [[ $rc == 1 && "$output" == *"Failed: APT (42)" ]] || exit 1
+            elif [[ "$3" == ubuntu && "$FAIL" == "brew update" ]]; then
+                [[ $rc == 1 && "$output" == *"Failed: Homebrew (42)" ]] || exit 1
+            else
+                [[ $rc == 0 && "$output" == *"==> Rust" && "$output" != *"Failed:"* ]] || exit 1
             fi
         done
     ' _ "$dest/.config/zsh/alias.zsh" "$tmp/sysup.log" "$([[ "$dest" == "$u" ]] && echo ubuntu || echo arch)"

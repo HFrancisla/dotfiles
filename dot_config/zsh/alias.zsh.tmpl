@@ -35,20 +35,14 @@ sysup() (
     trap 'exit 130' INT
     trap 'exit 143' TERM
     builtin cd -- "$HOME" || return 1
-    local -a succeeded failed
+    local -a failed
+    local separator=""
     _sysup_stage() {
-        local name=$1 rc
+        local name=$1
         shift
-        if (( ${#succeeded} + ${#failed} > 0 )); then
-            printf '\n'
-        fi
-        printf '==> %s\n' "$name"
-        if "$@"; then
-            succeeded+=("$name")
-        else
-            rc=$?
-            failed+=("$name ($rc)")
-        fi
+        printf '%s==> %s\n' "$separator" "$name"
+        separator=$'\n'
+        "$@" || failed+=("$name ($?)")
     }
 {{- if eq .chezmoi.osRelease.id "ubuntu" }}
     _sysup_apt() {
@@ -73,9 +67,11 @@ sysup() (
     _sysup_stage mise mise upgrade --global -y
     _sysup_stage 'uv tools' uv tool upgrade --all
     _sysup_stage Rust rustup update
-    printf '\nSuccess: %s\n' "${(j:, :)succeeded:-none}"
-    printf 'Failed:  %s\n' "${(j:, :)failed:-none}"
-    (( ${#failed} == 0 ))
+    if (( ${#failed} > 0 )); then
+        printf '\nFailed: %s\n' "${(j:, :)failed}"
+        return 1
+    fi
+    return 0
 )
 
 # MATLAB
