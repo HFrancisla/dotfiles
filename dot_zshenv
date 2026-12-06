@@ -10,7 +10,6 @@ export XDG_STATE_HOME="$HOME/.local/state"
 
 # 仍默认写入 HOME 根目录的 CLI state 统一放到 XDG_STATE_HOME。
 export LESSHISTFILE="$XDG_STATE_HOME/less/history"
-export REDISCLI_HISTFILE="$XDG_STATE_HOME/redis-cli/history"
 
 ZDOTDIR="$XDG_CONFIG_HOME/zsh"
 # 不导出 ZDOTDIR，确保子 Zsh 仍从 ~/.zshenv 开始启动。

@@ -12,8 +12,9 @@ import tempfile
 import time
 import tomllib
 
-ROOT = Path(__file__).resolve().parents[1]
-INSTALLERS = ("install_arch.sh", "install_ubuntu_wsl.sh")
+ROOT = Path(__file__).resolve().parents[2]
+BOOTSTRAP = ROOT / "scripts/bootstrap"
+INSTALLERS = ("arch.sh", "ubuntu-wsl.sh")
 
 
 def run_pty(args, env, responses=()):
@@ -85,7 +86,7 @@ def isolated_env(home):
 
 
 def check_installer(name, home):
-    text = (ROOT / name).read_text()
+    text = (BOOTSTRAP / name).read_text()
     home.mkdir()
     env = isolated_env(home)
     source = home / "workspace/personal/dotfiles"
@@ -284,7 +285,7 @@ def check_prerequisites(home):
         'success() { :; }\nwarn() { :; }\n'
         'sudo() { printf "%s\\n" "$*" >>"$HOME/apt-log"; }\n'
     )
-    ubuntu = (ROOT / "install_ubuntu_wsl.sh").read_text()
+    ubuntu = (BOOTSTRAP / "ubuntu-wsl.sh").read_text()
     ubuntu_mock = (
         common
         + """dpkg-query() {
@@ -324,7 +325,7 @@ def check_prerequisites(home):
         "-n apt-get install -y -qq libreadline-dev libncurses-dev pkgconf",
     ]
 
-    arch = (ROOT / "install_arch.sh").read_text()
+    arch = (BOOTSTRAP / "arch.sh").read_text()
     (home / "apt-log").unlink()
     (home / "queried").unlink()
     arch_mock = (
@@ -358,7 +359,7 @@ def check_homebrew_policy(home):
     """Verify Homebrew only updates when packages are missing and stays non-interactive."""
     home.mkdir()
     env = isolated_env(home)
-    text = (ROOT / "install_ubuntu_wsl.sh").read_text()
+    text = (BOOTSTRAP / "ubuntu-wsl.sh").read_text()
     script = (
         'set -Eeuo pipefail\nstep() { :; }\ninfo() { :; }\n'
         'success() { :; }\nwarn() { :; }\nerror() { printf "%s\\n" "$*" >&2; }\n'
@@ -423,7 +424,7 @@ def check_shell_switch(home):
     """Verify shell switching is automatic, sudo-n only, and idempotent."""
     home.mkdir()
     for installer in INSTALLERS:
-        text = (ROOT / installer).read_text()
+        text = (BOOTSTRAP / installer).read_text()
         state = home / f"{installer}.shell"
         state.write_text("/bin/bash\n")
         marker = home / f"{installer}.sudo-called"
@@ -483,7 +484,7 @@ def check_mermaid_policy(home):
     )
     mmdc.chmod(0o755)
 
-    text = (ROOT / "install_ubuntu_wsl.sh").read_text()
+    text = (BOOTSTRAP / "ubuntu-wsl.sh").read_text()
     functions = (
         'set -Eeuo pipefail\nMERMAID_VERIFY_ERROR=""\n'
         + function(text, "verify_mermaid_cli")
@@ -559,7 +560,7 @@ def check_identity_and_source_policy(home):
     """Verify Git identity is user-owned and local forks become the chezmoi source."""
     home.mkdir()
     for installer in INSTALLERS:
-        text = (ROOT / installer).read_text()
+        text = (BOOTSTRAP / installer).read_text()
         identity = function(text, "resolve_git_identity")
         assert "git -C" not in identity and "git log" not in identity, installer
 
@@ -647,7 +648,7 @@ def check_identity_and_source_policy(home):
 
 def check_desktop_local(home):
     home.mkdir()
-    text = (ROOT / "install_desktop_arch.sh").read_text()
+    text = (BOOTSTRAP / "arch-desktop.sh").read_text()
     start = text.index("# local.lua 只保存")
     end = text.index("# 音频", start)
     local = home / "local.lua"
@@ -660,7 +661,7 @@ def check_desktop_local(home):
     )
     result = subprocess.run(["bash", "-c", script, "_", str(local)], cwd=home, capture_output=True)
     assert result.returncode == 0 and local.read_text() == original, result
-    print("install_desktop_arch.sh: existing local.lua is preserved")
+    print("arch-desktop.sh: existing local.lua is preserved")
 
 
 with tempfile.TemporaryDirectory(prefix="dotfiles-bootstrap-") as temp:

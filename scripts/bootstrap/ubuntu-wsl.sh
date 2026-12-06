@@ -1,5 +1,5 @@
 #!/bin/bash
-# Arch Linux bootstrap。可在仓库中直接执行，也可从 raw URL 管道执行。
+# Ubuntu / WSL bootstrap。可在仓库中直接执行，也可从 raw URL 管道执行。
 
 set -Eeuo pipefail
 umask 022
@@ -49,15 +49,20 @@ detect_os() {
 		OS_ID="unknown"
 	fi
 
-	if [ "$OS_ID" != "arch" ]; then
-		error "此脚本仅适用于 Arch Linux，检测到: $OS_ID"
+	if [ "$OS_ID" != "ubuntu" ]; then
+		error "此脚本仅适用于 Ubuntu（原生或 WSL），检测到: $OS_ID"
 		exit 1
 	fi
 
-	# AUR 构建固定优先使用系统工具链。
-	export PATH="/usr/bin:$PATH"
+	IS_WSL=false
+	if grep -qEi "(Microsoft|WSL)" /proc/version 2>/dev/null; then
+		IS_WSL=true
+	fi
 
 	info "检测到操作系统: ${BOLD}${OS_ID}${NC}"
+	if $IS_WSL; then
+		info "检测到 WSL 环境"
+	fi
 }
 
 prepare_sudo() {
@@ -79,54 +84,66 @@ prepare_sudo() {
 }
 
 install_prerequisites() {
-	step "检查基础依赖 (git, curl, zsh, base-devel)"
+	step "检查基础依赖 (git, curl, zsh, build-essential)"
 
-	info "同步软件源并升级系统..."
-	sudo -n pacman -Syu --noconfirm
-
-	# 显式声明 mise 编译 Lua 和 Mermaid/Puppeteer Chromium 运行所需的系统库。
-	# Arch 的开发头文件随库一起提供。
+	# 使用实体包，避免虚拟包或过渡包导致重复安装；Lua 由 mise 编译。
 	local prerequisites=(
-		git curl zsh base-devel
-		readline ncurses pkgconf
-		gnupg bind iproute2 openssh
-		strace ltrace bpftrace bcc-tools bubblewrap less unzip
-		at-spi2-core libxcomposite libxdamage libxrandr libxkbcommon
+		git curl zsh build-essential
+		libreadline-dev libncurses-dev pkgconf
+		procps psmisc file bind9-dnsutils gnupg iproute2 openssh-client
+		strace ltrace bpftrace bpfcc-tools bubblewrap
+		gdb less unzip
+		# Puppeteer/Chrome Headless Shell 运行 mmdc 所需动态库。
+		libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libdbus-1-3
+		libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0
+		libasound2t64 libatspi2.0-0t64
 	)
 	local missing=() pkg
 	for pkg in "${prerequisites[@]}"; do
-		if ! pacman -Qi "$pkg" &>/dev/null; then
+		# 仅检查实际安装状态和错误标记，不把 hold 等选择状态误判为缺失。
+		if [[ "$(dpkg-query -W -f='${db:Status-Eflag} ${db:Status-Status}' "$pkg" 2>/dev/null)" != "ok installed" ]]; then
 			missing+=("$pkg")
 		fi
 	done
-
 	if [ ${#missing[@]} -gt 0 ]; then
 		info "安装缺失的基础依赖: ${missing[*]}"
-		sudo -n pacman -S --needed --noconfirm "${missing[@]}"
-	fi
-
-	if ! command -v yay &>/dev/null; then
-		warn "未检测到 yay，正在安装..."
-		install_yay
+		sudo -n apt-get update -qq
+		sudo -n apt-get install -y -qq "${missing[@]}"
 	fi
 
 	success "基础依赖已就绪"
 }
 
-install_yay() (
-	info "从源码编译安装 yay..."
-	local yay_dir
-	yay_dir=$(mktemp -d)
-	trap 'rm -rf "$yay_dir"' EXIT
-	git clone --depth 1 https://aur.archlinux.org/yay.git "$yay_dir/yay"
-	(cd "$yay_dir/yay" && makepkg -si --noconfirm)
-	rm -rf "$yay_dir"
-	trap - EXIT
-	success "yay 安装完成"
-)
+install_homebrew() {
+	step "检查 Homebrew"
+
+	local brew_bin brew_env installer
+	if command -v brew &>/dev/null; then
+		brew_bin=$(command -v brew)
+	elif [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
+		brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
+	else
+		info "正在安装 Homebrew..."
+		installer=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)
+		NONINTERACTIVE=1 /bin/bash -c "$installer"
+		brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
+	fi
+
+	# 已安装但尚未加入 PATH 的 Homebrew 也必须初始化当前脚本环境。
+	brew_env=$("$brew_bin" shellenv bash)
+	eval "$brew_env"
+	command -v brew >/dev/null
+	success "Homebrew 已就绪"
+}
 
 install_packages() {
 	step "安装核心工具包"
+
+	# Homebrew 7 默认询问安装确认；bootstrap 必须保持非交互。
+	# 限制并发下载，避免大量 GHCR 连接导致瞬时 TLS 失败。
+	export HOMEBREW_NO_ASK=1
+	export HOMEBREW_NO_AUTO_UPDATE=1
+	export HOMEBREW_DOWNLOAD_CONCURRENCY="${HOMEBREW_DOWNLOAD_CONCURRENCY:-8}"
 
 	local CORE_PACKAGES=(
 		chezmoi
@@ -166,17 +183,16 @@ install_packages() {
 
 	local DEV_PACKAGES=(
 		llvm
-		clang
 		mise
-		gdb
 		shellcheck
-		github-cli
+		gh
 		lazygit
 		serpl
 		jq
 		yq
 		dasel
 		xmlstarlet
+		repren
 		diff-so-fancy
 		sqlite
 		dive
@@ -184,7 +200,7 @@ install_packages() {
 	)
 
 	local DB_PACKAGES=(
-		postgresql-libs
+		libpq
 		pgcli
 		mycli
 		iredis
@@ -200,7 +216,7 @@ install_packages() {
 
 	local UTIL_PACKAGES=(
 		dos2unix
-		pandoc-cli
+		pandoc
 		pv
 	)
 
@@ -212,46 +228,76 @@ install_packages() {
 		"${DB_PACKAGES[@]}"
 		"${PREVIEW_PACKAGES[@]}"
 		"${UTIL_PACKAGES[@]}"
-		7zip
+		sevenzip
 	)
 
 	local to_install=()
 	for pkg in "${ALL_PACKAGES[@]}"; do
-		if ! pacman -Qi "$pkg" &>/dev/null; then
+		if ! brew list "$pkg" &>/dev/null; then
 			to_install+=("$pkg")
 		fi
 	done
 
 	if [ ${#to_install[@]} -eq 0 ]; then
-		info "所有核心工具包已是最新，跳过安装"
+		info "所有核心工具包均已安装，跳过 Homebrew 更新与安装"
 	else
-		info "使用 yay 安装 ${#to_install[@]} 个缺失的包..."
-		if ! yay -S --needed --noconfirm "${to_install[@]}"; then
-			warn "部分包可能安装失败，尝试逐个安装..."
-			local failed=()
+		info "检测到 ${#to_install[@]} 个缺失包，更新 Homebrew 软件源..."
+		local update_attempt update_rc=1
+		for update_attempt in 1 2 3; do
+			if brew update --quiet; then
+				update_rc=0
+				break
+			else
+				update_rc=$?
+			fi
+			if (( update_attempt < 3 )); then
+				warn "Homebrew 更新失败 (退出码: $update_rc)，重试 $((update_attempt + 1))/3..."
+				sleep 2
+			fi
+		done
+		if (( update_rc != 0 )); then
+			error "Homebrew 更新失败 (退出码: $update_rc)"
+			return "$update_rc"
+		fi
+
+		info "使用 brew 安装 ${#to_install[@]} 个缺失的包..."
+		if ! brew install "${to_install[@]}"; then
+			warn "批量安装未完成，逐个重试失败或缺失的包..."
+			local failed=() install_attempt
 			for pkg in "${to_install[@]}"; do
-				if ! yay -S --needed --noconfirm "$pkg"; then
+				if brew list "$pkg" &>/dev/null; then
+					continue
+				fi
+				local installed=false
+				for install_attempt in 1 2 3; do
+					if brew install "$pkg"; then
+						installed=true
+						break
+					fi
+					if (( install_attempt < 3 )); then
+						warn "$pkg 安装失败，重试 $((install_attempt + 1))/3..."
+						sleep 2
+					fi
+				done
+				if ! $installed; then
 					failed+=("$pkg")
 				fi
 			done
 			if [ ${#failed[@]} -gt 0 ]; then
-				error "以下核心包安装失败: ${failed[*]}"
+				error "以下 Homebrew 包安装失败: ${failed[*]}"
 				return 1
 			fi
 		fi
 	fi
 
+	# llvm/libpq 都是 Homebrew keg-only；让当前 bootstrap 进程立即可用，
+	# 与 ~/.zshenv 中的长期 PATH 配置保持一致。
+	local llvm_prefix libpq_prefix
+	llvm_prefix=$(brew --prefix llvm)
+	libpq_prefix=$(brew --prefix libpq)
+	export PATH="$llvm_prefix/bin:$libpq_prefix/bin:$PATH"
+
 	success "核心工具包安装完成"
-}
-
-setup_hyprland_local_lua() {
-	step "初始化 Hyprland local 配置占位文件"
-
-	local HYPR_DIR="$HOME/.config/hypr"
-	mkdir -p "$HYPR_DIR"
-	touch "$HYPR_DIR/local.lua"
-
-	success "Hyprland local.lua 已就绪"
 }
 
 setup_runtime_dirs() {
@@ -266,9 +312,8 @@ setup_runtime_dirs() {
 		"$state_dir/pgcli" \
 		"$state_dir/iredis" \
 		"$state_dir/less" \
-		"$state_dir/redis-cli" \
 		"$HOME/.ssh"
-	chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,redis-cli}
+	chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less}
 	chmod 700 "$HOME/.ssh"
 
 	success "运行时目录已就绪"
@@ -350,11 +395,14 @@ setup_mise() {
 		return 1
 	fi
 
+	# 使用系统 GnuPG，避免 Homebrew gpg 与系统 keyboxd 版本冲突。
+	# 保留 mise 的 Node.js 签名校验，不设置 MISE_NODE_VERIFY=false。
 	# 全局配置只有静态 tools/settings，不需要 trust；直接安装所有配置工具。
 	info "安装 mise 配置的运行时和 CLI 工具..."
 	local attempt install_rc=1
 	for attempt in 1 2; do
-		if MISE_NODE_VERIFY=true MISE_NODE_GPG_VERIFY=true \
+		if PATH="/usr/bin:$PATH" \
+			MISE_NODE_VERIFY=true MISE_NODE_GPG_VERIFY=true \
 			MISE_JOBS=1 MISE_HTTP_TIMEOUT=30s MISE_HTTP_DOWNLOAD_TIMEOUT=10m MISE_HTTP_RETRIES=5 \
 			timeout --signal=TERM --kill-after=30s 20m mise install --yes --jobs 1; then
 			install_rc=0
@@ -579,27 +627,36 @@ install_oh_my_zsh() {
 install_zsh_plugins() {
 	step "安装 Zsh 第三方插件"
 
-	local ZSH_PKGS=(
-		zsh-completions
-		zsh-autosuggestions
-		zsh-syntax-highlighting
+	# Ubuntu 将第三方插件安装到 OMZ custom 目录。
+	local ZSH_CUSTOM="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}"
+	local plugins_dir="$ZSH_CUSTOM/plugins"
+	mkdir -p "$plugins_dir"
+
+	local -A ZSH_PLUGIN_REPOS=(
+		[zsh-completions]="https://github.com/zsh-users/zsh-completions.git"
+		[zsh-autosuggestions]="https://github.com/zsh-users/zsh-autosuggestions.git"
+		[zsh-syntax-highlighting]="https://github.com/zsh-users/zsh-syntax-highlighting.git"
 	)
-	local to_install=()
-	for pkg in "${ZSH_PKGS[@]}"; do
-		if ! pacman -Qi "$pkg" &>/dev/null; then
-			to_install+=("$pkg")
+
+	for plugin_name in "${!ZSH_PLUGIN_REPOS[@]}"; do
+		local plugin_dir="$plugins_dir/$plugin_name"
+		local plugin_entry
+		case "$plugin_name" in
+			zsh-completions) plugin_entry="$plugin_dir/src" ;;
+			*) plugin_entry="$plugin_dir/$plugin_name.plugin.zsh" ;;
+		esac
+		if [ -e "$plugin_entry" ]; then
+			info "插件已存在: $plugin_name (跳过)"
+		elif [ -e "$plugin_dir" ]; then
+			error "插件目录存在但不完整: $plugin_dir"
+			return 1
+		else
+			info "克隆插件: $plugin_name"
+			git clone --depth 1 "${ZSH_PLUGIN_REPOS[$plugin_name]}" "$plugin_dir"
 		fi
 	done
 
-	if [ ${#to_install[@]} -gt 0 ]; then
-		info "使用 yay 安装 ${#to_install[@]} 个缺失的 Zsh 插件..."
-		yay -S --needed --noconfirm "${to_install[@]}"
-	else
-		info "所有 Zsh 插件均已安装，跳过"
-	fi
-
-	# zsh-shift-select: AUR 中没有此包，统一安装到 OMZ custom 目录
-	local ZSH_CUSTOM="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}"
+	# zsh-shift-select: 统一安装到 OMZ custom 目录
 	local shift_select_dir="$ZSH_CUSTOM/plugins/zsh-shift-select"
 
 	if [ -r "$shift_select_dir/zsh-shift-select.plugin.zsh" ]; then
@@ -807,76 +864,6 @@ install_yazi_plugins() {
 	success "Yazi 插件安装完成"
 }
 
-setup_kanata() {
-	step "配置 Kanata 键盘映射工具"
-
-	if ! pacman -Qi kanata-bin &>/dev/null; then
-		info "使用 yay 安装 kanata-bin..."
-		yay -S --needed --noconfirm kanata-bin
-		success "kanata-bin 安装完成"
-	else
-		info "kanata-bin 已安装"
-	fi
-
-	# 先解析配置，再申请输入设备权限。
-	/usr/bin/kanata --check --cfg "$HOME/.config/kanata/kanata.kbd"
-
-	# Kanata 需要 input 读权限和 uinput 写权限。
-	info "配置 uinput 权限..."
-
-	if ! getent group uinput &>/dev/null; then
-		info "创建 uinput 系统组..."
-		sudo -n groupadd --system uinput
-	fi
-
-	if ! id -nG "$(id -un)" | grep -qw input; then
-		info "将 $(id -un) 添加到 input 组..."
-		sudo -n usermod -aG input "$(id -un)"
-	fi
-	if ! id -nG "$(id -un)" | grep -qw uinput; then
-		info "将 $(id -un) 添加到 uinput 组..."
-		sudo -n usermod -aG uinput "$(id -un)"
-	fi
-
-	local UDEV_RULE='/etc/udev/rules.d/99-dotfiles-kanata.rules'
-	local UDEV_CONTENT='KERNEL=="uinput", MODE="0660", GROUP="uinput", OPTIONS+="static_node=uinput"'
-	if [ ! -f "$UDEV_RULE" ] || ! grep -Fxq "$UDEV_CONTENT" "$UDEV_RULE"; then
-		info "创建 udev 规则: $UDEV_RULE"
-		echo "$UDEV_CONTENT" | sudo -n tee "$UDEV_RULE" >/dev/null
-		sudo -n udevadm control --reload-rules
-		sudo -n udevadm trigger --subsystem-match=misc --sysname-match=uinput
-	else
-		info "udev 规则已存在"
-	fi
-
-	if [ ! -e /dev/uinput ]; then
-		info "加载 uinput 内核模块..."
-		sudo -n modprobe uinput
-	fi
-
-	local MODULES_LOAD='/etc/modules-load.d/dotfiles-kanata.conf'
-	if [ ! -f "$MODULES_LOAD" ] || ! grep -Fxq uinput "$MODULES_LOAD"; then
-		info "配置 uinput 模块开机自动加载..."
-		echo 'uinput' | sudo -n tee "$MODULES_LOAD" >/dev/null
-	fi
-
-	local SERVICE_FILE="$HOME/.config/systemd/user/kanata.service"
-	if [ -f "$SERVICE_FILE" ]; then
-		info "启用 Kanata systemd 用户服务..."
-		systemctl --user daemon-reload
-		systemctl --user enable kanata.service
-		# 新增组权限可能要重新登录后才生效。
-		systemctl --user start kanata.service 2>/dev/null ||
-			warn "Kanata 服务启动失败 (可能需要重新登录以生效用户组权限)"
-		success "Kanata systemd 服务已启用 (开机自启)"
-	else
-		error "Kanata systemd 服务文件不存在: $SERVICE_FILE"
-		return 1
-	fi
-
-	success "Kanata 键盘映射配置完成"
-}
-
 set_default_shell() {
 	step "检查默认 Shell"
 
@@ -1008,7 +995,7 @@ verify_runtime_ownership() {
 		ok=false
 	fi
 
-	for tool in postgres mysqld mariadbd; do
+	for tool in postgres mysqld mariadbd redis-server redis-sentinel; do
 		actual=$(env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c "whence -p $tool" 2>/dev/null) || actual=""
 		if [[ -n "$actual" ]]; then
 			printf "  %-18s ${RED}✗ 宿主存在数据库服务端: $actual${NC}\\n" "database-server"
@@ -1028,30 +1015,30 @@ post_install_check() {
 	local all_ok=true
 	local tools=(
 		chezmoi git zsh nvim tmux
-		starship fastfetch btop htop btm fzf
+		starship fastfetch btop htop fzf
 		eza zoxide fd bat rg sd
 		dust duf procs gping tldr
-		diff-so-fancy yazi lazygit serpl jq yq dasel xmlstarlet gh
-		gdu ncdu bandwhich trip mtr progress
-		clang luarocks sqlite3 uv dive trivy shellcheck
-		ffmpeg pdftotext glow pandoc dos2unix pv less unzip
+		diff-so-fancy yazi lazygit serpl jq yq dasel xmlstarlet repren gh
+		bandwhich trip mtr progress
+		clang luarocks sqlite3 dive trivy shellcheck
+		mise uv btm ncdu glow
+		ffmpeg pdftotext pandoc dos2unix pv less unzip
 		gdb psql pgcli mycli iredis pspg
-		mise node npm pnpm tree-sitter lua python python3 java go
+		node npm pnpm tree-sitter lua python python3 java go
 		neovim-node-host mmdc opencode pi voyager paseo
 		rustup cargo rustc clippy-driver rust-analyzer
 	)
 
-	if $INSTALL_KANATA; then tools+=(kanata); fi
-
 	# 验证可能因发行版版本不同而改名的命令。
 	local tools_with_alt=(
+		"gdu|gdu-go"     # gdu vs gdu-go (Homebrew Linux 可能避免与 coreutils du 冲突)
 		"magick|convert" # ImageMagick v7 vs v6
 		"7zz|7z"         # 7zip vs p7zip
 	)
 
 	echo ""
-	printf "  %-18s %s\n" "工具" "状态"
-	printf "  %-18s %s\n" "──────────────────" "──────"
+	printf "  %-18s %s\n" "Tool" "Status"
+	printf "  %-18s %s\n" "------------------" "------"
 
 	for tool in "${tools[@]}"; do
 		local resolved
@@ -1125,12 +1112,6 @@ print_summary() {
 	echo -e "  1. 重新登录或执行 ${GREEN}exec env -u ZDOTDIR zsh${NC} 以加载新配置"
 	echo -e "  2. 打开 nvim 将自动安装/同步 LazyVim 插件"
 	echo -e "  3. 执行 ${GREEN}tldr --update${NC} 更新 tealdeer 缓存"
-	echo -e "  4. 如需 Hyprland 桌面，执行 ${GREEN}./install_desktop_arch.sh${NC}"
-	if $INSTALL_KANATA; then
-		echo -e "  5. Kanata 如未启动，重新登录后运行 systemctl --user status kanata.service"
-	else
-		echo -e "  5. Kanata 为可选组件，如需要，使用 --kanata 参数安装"
-	fi
 	echo ""
 	echo -e "  ${BOLD}常用命令:${NC}"
 	echo -e "  • ${GREEN}chezmoi edit <file>${NC}  编辑配置"
@@ -1141,17 +1122,13 @@ print_summary() {
 }
 
 main() {
-	INSTALL_KANATA=false
-	case "${1:-}" in
-		--kanata) INSTALL_KANATA=true; shift ;;
-	esac
 	if (( $# )); then
-		error "用法: bash install_arch.sh [--kanata]"
+		error "用法: bash scripts/bootstrap/ubuntu-wsl.sh"
 		return 2
 	fi
 	echo ""
 	echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
-	echo -e "${CYAN}${BOLD}║      🚀 Dotfiles 一键部署脚本 (Arch Linux)      ║${NC}"
+	echo -e "${CYAN}${BOLD}║      🚀 Dotfiles 一键部署脚本 (Ubuntu/WSL)      ║${NC}"
 	echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
 	echo ""
 
@@ -1161,16 +1138,12 @@ main() {
 	export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
 	export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
 	cd "$HOME"
-	if $INSTALL_KANATA && ! systemctl --user show-environment >/dev/null; then
-		error "Kanata 需要可用的 systemd 用户会话，请登录后重试"
-		return 1
-	fi
 	install_prerequisites
+	install_homebrew
 	install_packages
 	setup_runtime_dirs
 	# 后续步骤依赖已部署的 mise/Yazi 配置。
 	apply_dotfiles
-	setup_hyprland_local_lua
 	setup_mise
 	setup_uv_python
 	install_rustup
@@ -1178,7 +1151,6 @@ main() {
 	install_oh_my_zsh
 	install_tpm
 	install_yazi_plugins
-	if $INSTALL_KANATA; then setup_kanata; fi
 	install_tmux_plugins
 	set_default_shell
 	post_install_check

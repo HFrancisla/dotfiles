@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Non-destructive checks: test actual rendered configs in an isolated destination.
 set -euo pipefail
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -22,14 +22,17 @@ TOML
 empty_identity=(chezmoi --config "$tmp/chezmoi-empty-identity.toml" --source "$root")
 
 echo '[1] syntax and static analysis'
-for f in install*.sh scripts/check.sh dot_config/waybar/scripts/*.sh; do bash -n "$f"; done
+test ! -e install_arch.sh
+test ! -e install_desktop_arch.sh
+test ! -e install_ubuntu_wsl.sh
+for f in scripts/bootstrap/*.sh scripts/check/all.sh dot_config/waybar/scripts/*.sh; do bash -n "$f"; done
 sh -n private_dot_ssh/modify_private_config
-shellcheck -S warning install*.sh scripts/check.sh dot_config/waybar/scripts/*.sh
-for installer in install_arch.sh install_ubuntu_wsl.sh; do
+shellcheck -S warning scripts/bootstrap/*.sh scripts/check/all.sh dot_config/waybar/scripts/*.sh
+for installer in scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh; do
     grep -Eq '^[[:space:]]*shellcheck[[:space:]]*(#.*)?$' "$installer"
 done
-! grep -q 'git-delta' install_arch.sh install_ubuntu_wsl.sh
-! grep -Eq '(^|[[:space:]])delta([[:space:]]|$)' install_arch.sh install_ubuntu_wsl.sh
+! grep -q 'git-delta' scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh
+! grep -Eq '(^|[[:space:]])delta([[:space:]]|$)' scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh
 grep -q '^uv = "latest"$' dot_config/mise/config.toml
 ! grep -Eq '^python[[:space:]]*=' dot_config/mise/config.toml
 test "$(cat dot_config/uv/dot_python-version)" = cpython
@@ -46,19 +49,21 @@ with open('dot_config/uv/uv.toml', 'rb') as f:
 assert uv['python-preference'] == 'only-managed', uv
 assert uv['index-url'] == 'https://mirrors.aliyun.com/pypi/simple', uv
 PY
-! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' install_arch.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
-! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
-grep -Eq '^[[:space:]]*libpq[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh)
-grep -Eq '^[[:space:]]*postgresql-libs[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' install_arch.sh)
-! grep -Eq '^[[:space:]]*(postgresql(@[0-9]+)?|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh)
-! grep -Eq '^[[:space:]]*(postgresql|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' install_arch.sh)
-! grep -Eq '^[[:space:]]*postgresql-client[[:space:]]*$' < <(sed -n '/local prerequisites=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh)
+! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
+! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
+grep -Eq '^[[:space:]]*libpq[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
+grep -Eq '^[[:space:]]*postgresql-libs[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
+! grep -Eq '^[[:space:]]*(postgresql(@[0-9]+)?|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
+! grep -Eq '^[[:space:]]*(postgresql|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
+! grep -Eq '^[[:space:]]*redis[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
+! grep -Eq '^[[:space:]]*redis[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
+! grep -Eq '^[[:space:]]*postgresql-client[[:space:]]*$' < <(sed -n '/local prerequisites=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
 ! grep -q 'MYSQL_HISTFILE' dot_zshenv
 ! grep -q 'CONDA_PREFIX' dot_zshenv
 ! grep -q 'dotfiles_path_prefix' dot_zshenv
 ! sed -n '/^sysup() {/,/^}/p' dot_config/zsh/alias.zsh.tmpl | grep -Eq 'uv python|managed_python|ln -sfn|mkdir -p'
 grep -q 'uv tool upgrade --all' dot_config/zsh/alias.zsh.tmpl
-! sed -n '/local CORE_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh | grep -Eq '^[[:space:]]*git[[:space:]]*$'
+! sed -n '/local CORE_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh | grep -Eq '^[[:space:]]*git[[:space:]]*$'
 test -d dot_config/nvim/lua/exact_plugins
 test ! -e dot_config/nvim/lua/plugins
 for ignored in \
@@ -76,7 +81,7 @@ from pathlib import Path
 
 mise_owned = {"node", "pnpm", "tree-sitter", "lua", "luarocks", "java", "go", "uv"}
 uv_owned = {"python", "python3"}
-for installer in ("install_arch.sh", "install_ubuntu_wsl.sh"):
+for installer in ("scripts/bootstrap/arch.sh", "scripts/bootstrap/ubuntu-wsl.sh"):
     text = Path(installer).read_text()
     assert "set -Eeuo pipefail\numask 022" in text
     assert text.index("\tprepare_sudo\n") < text.index("\tinstall_prerequisites\n")
@@ -96,13 +101,13 @@ for installer in ("install_arch.sh", "install_ubuntu_wsl.sh"):
     assert 'RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT:-https://mirrors.ustc.edu.cn/rust-static/rustup}"' in text
     assert "DOTFILES_MMDC_PUPPETEER_CONFIG" in text
     assert "nvim --headless --clean +qa" in text
-    if installer == "install_arch.sh":
+    if installer == "scripts/bootstrap/arch.sh":
         assert 'git clone --depth 1 https://aur.archlinux.org/yay.git "$yay_dir/yay"' in text
     assert text.index("\tsetup_mise\n") < text.index("\tsetup_uv_python\n") < text.index("\tsetup_neovim_providers\n")
     runtime_dirs = text[text.index("setup_runtime_dirs() {"):text.index("setup_mise() {")]
-    for name in ("gdb", "postgresql", "zsh", "mycli", "pgcli", "iredis", "less", "redis-cli"):
+    for name in ("gdb", "postgresql", "zsh", "mycli", "pgcli", "iredis", "less"):
         assert f'"$state_dir/{name}"' in runtime_dirs, f"{installer} missing state dir: {name}"
-    assert 'chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,redis-cli}' in runtime_dirs
+    assert 'chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less}' in runtime_dirs
 
     mise_region = text[text.index("setup_mise() {"):text.index("setup_uv_python() {")]
     assert 'MISE_JOBS=1' in mise_region and 'MISE_HTTP_DOWNLOAD_TIMEOUT=10m' in mise_region
@@ -123,7 +128,7 @@ for installer in ("install_arch.sh", "install_ubuntu_wsl.sh"):
     assert 'env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c' in ownership_region
     assert 'expected="/usr/bin/$tool"' in ownership_region
     assert '"psql-owner"' in ownership_region
-    assert 'postgres mysqld mariadbd' in ownership_region
+    assert 'postgres mysqld mariadbd redis-server redis-sentinel' in ownership_region
     post_check = text[text.index("post_install_check() {"):]
     assert 'resolved=$(type -P "$tool"' in post_check
     assert 'resolved=$(command -v "$tool"' not in post_check
@@ -199,7 +204,7 @@ assert 'export SAVEHIST=' not in zshrc
 assert 'typeset +x HISTFILE HISTSIZE SAVEHIST' in zshrc
 assert 'HISTFILE="$XDG_STATE_HOME/zsh/history"' in zshrc
 assert 'export LESSHISTFILE="$XDG_STATE_HOME/less/history"' in zshenv
-assert 'export REDISCLI_HISTFILE="$XDG_STATE_HOME/redis-cli/history"' in zshenv
+assert 'REDISCLI_HISTFILE' not in zshenv
 assert 'export LANG="${LANG:-C.UTF-8}"' in zshenv
 assert 'export LANG="C.UTF-8"' not in zshenv
 
@@ -217,7 +222,7 @@ for f in dot_config/eza/theme.yml dot_config/conda/dot_condarc_*; do yq eval '.'
 mise config explain --file dot_config/mise/config.toml >/dev/null
 
 echo '[1b] bootstrap interaction and pager isolation'
-python3 scripts/check_bootstrap.py
+python3 scripts/check/bootstrap.py
 
 echo '[2] render and apply to temporary homes'
 "${ubuntu[@]}" apply --no-pager --color=false
@@ -456,7 +461,6 @@ echo '[5] Zsh PATH, history, aliases, proxy and Git workflow'
 zsh -f -c '
   source "$1"
   [[ "$LESSHISTFILE" == "$XDG_STATE_HOME/less/history" ]] || exit 1
-  [[ "$REDISCLI_HISTFILE" == "$XDG_STATE_HOME/redis-cli/history" ]] || exit 1
   first=$PATH
   source "$1"
   [[ "$PATH" == "$first" ]] || { print -u2 "PATH not idempotent"; exit 1; }

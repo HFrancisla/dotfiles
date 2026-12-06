@@ -34,12 +34,12 @@ export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
 export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
 
 if ! command -v yay &>/dev/null; then
-	error "未找到 yay！请先运行 install_arch.sh 安装基础环境及其依赖。"
+	error "未找到 yay！请先运行 scripts/bootstrap/arch.sh 安装基础环境及其依赖。"
 	exit 1
 fi
 
 if [ ! -f "$HOME/.config/hypr/hyprland.lua" ]; then
-	error "未找到 ~/.config/hypr/hyprland.lua；请先运行 install_arch.sh 应用 dotfiles。"
+	error "未找到 ~/.config/hypr/hyprland.lua；请先运行 scripts/bootstrap/arch.sh 应用 dotfiles。"
 	exit 1
 fi
 
@@ -216,7 +216,7 @@ if $HAS_NVIDIA; then
 		driver_pkg=$(pacman -Qq | awk '/^nvidia(-open)?(-dkms|-lts)?$/ || /^nvidia-[0-9]+xx(-dkms|-lts)?$/ { if (!found++) print }')
 	fi
 	if [[ ! "$driver_pkg" =~ ^nvidia(-open|-[0-9]+xx)?(-dkms|-lts)?$ ]]; then
-		error "请按显卡架构选择 NVIDIA 驱动，例如 NVIDIA_DRIVER_PACKAGE=nvidia-open-dkms bash install_desktop_arch.sh"
+		error "请按显卡架构选择 NVIDIA 驱动，例如 NVIDIA_DRIVER_PACKAGE=nvidia-open-dkms bash scripts/bootstrap/arch-desktop.sh"
 		error "旧显卡可能需要 legacy 驱动，参见 https://wiki.archlinux.org/title/NVIDIA"
 		exit 1
 	fi
