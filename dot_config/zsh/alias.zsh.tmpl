@@ -39,7 +39,10 @@ sysup() (
     _sysup_stage() {
         local name=$1 rc
         shift
-        printf '\n==> %s\n' "$name"
+        if (( ${#succeeded} + ${#failed} > 0 )); then
+            printf '\n'
+        fi
+        printf '==> %s\n' "$name"
         if "$@"; then
             succeeded+=("$name")
         else

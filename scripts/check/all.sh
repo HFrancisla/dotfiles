@@ -379,6 +379,7 @@ for dest in "$u" "$a"; do
             sysup > "$LOG.out"
             rc=$?
             output=$(<"$LOG.out")
+            [[ "$output" == "==> "* && "$output" == *"$(printf "\n\n==> mise")"* ]] || exit 1
             [[ "$PWD" == "$initial" ]] || exit 1
             calls=$(<"$LOG")
             [[ "$calls" == *"mise upgrade --global -y"* && "$calls" == *"rustup update"* ]] || exit 1
