@@ -45,10 +45,13 @@ backend = "npm:@earendil-works/pi-coding-agent"
 specifiers = ["latest"]
 
 [[tools."npm:@getpaseo/cli"]]
-version = "0.19.1"
-aube = { path = "locks/npm-getpaseo-cli/0.19.1", digest = "sha256:366ac083125440d396f0125a2622dd78fc3530400c1a8febaa9a98072b4b261e" }
+version = "0.19.2"
+aube = { path = "locks/npm-getpaseo-cli/0.19.2", digest = "sha256:03183a78341adb58a9e7f6ef7ba5c4e0d24cb7b8dcc02d20ce94dc99c2944e04" }
 backend = "npm:@getpaseo/cli"
 specifiers = ["latest"]
+
+[tools."npm:@getpaseo/cli".provenance]
+repository = "github.com/getpaseo/paseo"
 
 [[tools."npm:@mermaid-js/mermaid-cli"]]
 version = "12.0.0"
@@ -73,15 +76,17 @@ specifiers = ["latest"]
 
 [[tools.opencode]]
 version = "2.4.5"
-aube = { path = "locks/opencode/2.4.5~009061c2", digest = "sha256:ebf070cab132c572aeaea99ce815a645ec42461180261abb9c258c98c137a936" }
-backend = "npm:@opencode/cli"
+backend = "github:anomalyco/opencode"
 specifiers = ["latest"]
 
 [tools.opencode.options]
-allow_builds = '["@opencode/cli"]'
+version_prefix = "v"
 
-[tools.opencode.provenance]
-repository = "github.com/anomalyco/opencode"
+[tools.opencode."platforms.linux-x64"]
+checksum = "sha256:51a439e5522d4dd05c2ac8e97cf3cfddeffdc3d4116f644acb901741d940fdff"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/opencode/releases/assets/834490463"
+provenance = "github-attestations"
 
 [[tools.pnpm]]
 version = "12.26.0"
