@@ -320,12 +320,16 @@ mermaid_browser_missing() {
 }
 
 install_mermaid_browser() {
-	local mermaid_root puppeteer_cli
+	local mermaid_root mermaid_package puppeteer_cli
 	if ! mermaid_root=$(mise where 'npm:@mermaid-js/mermaid-cli' 2>/dev/null); then
 		error "无法定位 Mermaid CLI 安装目录"
 		return 1
 	fi
-	puppeteer_cli="$mermaid_root/lib/node_modules/@mermaid-js/mermaid-cli/node_modules/.bin/puppeteer"
+	if ! mermaid_package=$(realpath -e "$mermaid_root/node_modules/@mermaid-js/mermaid-cli"); then
+		error "无法定位 Mermaid CLI 的 aube 包目录"
+		return 1
+	fi
+	puppeteer_cli="$(dirname "$(dirname "$mermaid_package")")/.bin/puppeteer"
 	if [[ ! -x "$puppeteer_cli" ]]; then
 		error "Mermaid CLI 内置 Puppeteer 命令不存在: $puppeteer_cli"
 		return 1
@@ -355,7 +359,7 @@ setup_mise() {
 	for attempt in 1 2; do
 		if MISE_NODE_VERIFY=true MISE_NODE_GPG_VERIFY=true \
 			MISE_JOBS=1 MISE_HTTP_TIMEOUT=30s MISE_HTTP_DOWNLOAD_TIMEOUT=10m MISE_HTTP_RETRIES=5 \
-			timeout --signal=TERM --kill-after=30s 20m mise install --yes --jobs 1; then
+			timeout --signal=TERM --kill-after=30s 20m mise install --locked --yes --jobs 1; then
 			install_rc=0
 			break
 		else
@@ -393,7 +397,7 @@ setup_mise() {
 		else
 			warn "mmdc 浏览器运行环境不可用，重新安装 Mermaid CLI..."
 			if ! MISE_JOBS=1 MISE_HTTP_TIMEOUT=30s MISE_HTTP_DOWNLOAD_TIMEOUT=10m MISE_HTTP_RETRIES=5 \
-				timeout --signal=TERM --kill-after=30s 10m mise install --yes --jobs 1 --force 'npm:@mermaid-js/mermaid-cli'; then
+				timeout --signal=TERM --kill-after=30s 10m mise install --locked --yes --jobs 1 --force 'npm:@mermaid-js/mermaid-cli'; then
 				error "Mermaid CLI 浏览器运行环境修复失败"
 				return 1
 			fi

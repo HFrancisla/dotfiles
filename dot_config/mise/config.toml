@@ -8,7 +8,8 @@ pnpm = "latest"
 tree-sitter = "latest"
 uv = "latest"
 "npm:neovim" = "latest"
-"npm:@mermaid-js/mermaid-cli" = { version = "latest", allow_builds = ["puppeteer"] }
+# 暂时延迟 Mermaid 更新，避免当前 Puppeteer 依赖的信任降级。
+"npm:@mermaid-js/mermaid-cli" = { version = "latest", minimum_release_age = "70d", allow_builds = ["puppeteer"] }
 
 opencode = "latest"
 "npm:@earendil-works/pi-coding-agent" = "latest"
@@ -17,11 +18,13 @@ opencode = "latest"
 
 [settings]
 auto_install = false
+lockfile = true
+lockfile_platforms = ["linux-x64"]
 
 [settings.node]
 verify = true
 gpg_verify = true
 
 [settings.npm]
-# npm: 工具统一使用 npm 安装。
-package_manager = "npm"
+# 使用内置 aube，锁定 npm CLI 的完整依赖图。
+package_manager = "aube"

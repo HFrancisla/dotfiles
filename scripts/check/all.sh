@@ -41,8 +41,12 @@ import tomllib
 with open('dot_config/mise/config.toml', 'rb') as f:
     config = tomllib.load(f)
 assert 'python' not in config['tools'], config['tools']
+assert config['settings']['npm']['package_manager'] == 'aube'
+assert config['settings']['lockfile'] is True
+assert config['settings']['lockfile_platforms'] == ['linux-x64']
 mermaid = config['tools']['npm:@mermaid-js/mermaid-cli']
 assert mermaid['version'] == 'latest'
+assert mermaid['minimum_release_age'] == '70d'
 assert mermaid['allow_builds'] == ['puppeteer'], mermaid
 with open('dot_config/uv/uv.toml', 'rb') as f:
     uv = tomllib.load(f)
@@ -111,7 +115,7 @@ for installer in ("scripts/bootstrap/arch.sh", "scripts/bootstrap/ubuntu-wsl.sh"
 
     mise_region = text[text.index("setup_mise() {"):text.index("setup_uv_python() {")]
     assert 'MISE_JOBS=1' in mise_region and 'MISE_HTTP_DOWNLOAD_TIMEOUT=10m' in mise_region
-    assert 'timeout --signal=TERM --kill-after=30s 20m mise install --yes --jobs 1' in mise_region
+    assert 'timeout --signal=TERM --kill-after=30s 20m mise install --locked --yes --jobs 1' in mise_region
     uv_region = text[text.index("setup_uv_python() {"):text.index("install_rustup() {")]
     assert 'uv python install "$python_request"' in uv_region
     assert 'uv python find "$python_request" --managed-python' in uv_region
@@ -235,6 +239,31 @@ git config --file "$tmp/git-empty-identity.conf" --get core.pager >/dev/null
 u="$tmp/home"
 a="$tmp/home-arch"
 for dest in "$u" "$a"; do
+    python3 - "$dest/.config/mise" <<'PYLOCK'
+import json, pathlib, sys, tomllib
+root = pathlib.Path(sys.argv[1])
+config = tomllib.loads((root / 'config.toml').read_text())
+lock = tomllib.loads((root / 'mise.lock').read_text())
+assert lock['lockfile_version'] >= 2, lock['lockfile_version']
+assert set(config['tools']) == set(lock['tools']), lock['tools'].keys()
+sidecars = set()
+for tool, request in config['tools'].items():
+    specifier = request if isinstance(request, str) else request['version']
+    entries = lock['tools'][tool]
+    assert len(entries) == 1, (tool, entries)
+    entry = entries[0]
+    assert specifier in entry['specifiers'], (tool, entry)
+    if entry['backend'].startswith('npm:'):
+        graph = entry['aube']
+        path = root / graph['path']
+        assert path.is_relative_to(root / 'locks'), graph
+        assert graph['digest'].startswith('sha256:') and len(graph['digest']) == 71, graph
+        manifest = json.loads((path / 'package.json').read_text())
+        assert manifest['dependencies'][entry['backend'].removeprefix('npm:')] == entry['version'], entry
+        assert (path / 'aube-lock.yaml').stat().st_size > 0, path
+        sidecars.add(path)
+assert sidecars == {p.parent for p in (root / 'locks').rglob('aube-lock.yaml')}, sidecars
+PYLOCK
     zsh -n "$dest/.config/zsh/alias.zsh"
     test "$(git config --file "$dest/.config/git/config" --get user.name)" = 'A # B "quoted" \ path'
     test "$(git config --file "$dest/.config/git/config" --get user.email)" = test@example.invalid

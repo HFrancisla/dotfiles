@@ -1,0 +1,7 @@
+{
+  "name": "mise-npm-install",
+  "private": true,
+  "dependencies": {
+    "@voyager-crew/cli": "0.5.2"
+  }
+}

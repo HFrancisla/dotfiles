@@ -207,7 +207,7 @@ verify_mermaid_cli() { return 0; }
 mise() {
     case "$1" in
         install)
-            test "$2" = --yes && test "$3" = --jobs && test "$4" = 1 || return 92
+            test "$2" = --locked && test "$3" = --yes && test "$4" = --jobs && test "$5" = 1 || return 92
             test "$MISE_JOBS" = 1 && test "$MISE_HTTP_TIMEOUT" = 30s || return 93
             test "$MISE_HTTP_DOWNLOAD_TIMEOUT" = 10m && test "$MISE_HTTP_RETRIES" = 5 || return 94
             ;;
@@ -513,10 +513,13 @@ def check_mermaid_policy(home):
     assert result.returncode == 0, result
 
     mermaid_root = home / "mermaid-root"
-    puppeteer = (
-        mermaid_root
-        / "lib/node_modules/@mermaid-js/mermaid-cli/node_modules/.bin/puppeteer"
-    )
+    package_modules = mermaid_root / "node_modules/.mise/mermaid-with-peers/node_modules"
+    package = package_modules / "@mermaid-js/mermaid-cli"
+    package.mkdir(parents=True)
+    link = mermaid_root / "node_modules/@mermaid-js/mermaid-cli"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(package, target_is_directory=True)
+    puppeteer = package_modules / ".bin/puppeteer"
     puppeteer.parent.mkdir(parents=True)
     puppeteer.write_text(
         "#!/usr/bin/env bash\n"

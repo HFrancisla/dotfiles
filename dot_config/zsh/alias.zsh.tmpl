@@ -122,7 +122,7 @@ sysup() {
         sudo apt upgrade -y &&
         brew update &&
         brew upgrade &&
-        mise upgrade -y &&
+        mise upgrade --global -y &&
         uv tool upgrade --all &&
         rustup update
 }

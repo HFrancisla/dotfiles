@@ -1,0 +1,24 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@voyager-crew/cli':
+        specifier: 0.5.2
+        version: 0.5.2
+
+packages:
+
+  '@voyager-crew/cli@0.5.2':
+    resolution: {integrity: sha512-UEqdKsTAZOEWTiga93aZCOjUf5NdOKD6DsjYCSsffdU2o+bn4G3c8C2jQI64Gb5mk6UilYrkH6/ROXZMHOqPBQ==}
+    engines: {node: '>=20.3'}
+    hasBin: true
+
+snapshots:
+
+  '@voyager-crew/cli@0.5.2': {}

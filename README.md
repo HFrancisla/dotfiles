@@ -43,6 +43,14 @@ The bootstrap scripts leave an existing source Git repository untouched: they do
 
 Desktop configurations are deployed only on Arch. Shared SSH defaults live in `~/.ssh/config.d/10-dotfiles.conf`; machine-specific SSH entries remain in `~/.ssh/config` and take precedence. Credentials and runtime state are kept outside the repository.
 
+## mise tool updates
+
+Global tools use mise with its embedded aube npm installer. `mise.lock` and `locks/` in `~/.config/mise/` pin tool versions, artifact metadata and npm dependency graphs. Bootstrap installs use `mise install --locked`. The checked-in snapshot targets Linux x86-64 (Arch and Ubuntu/WSL).
+
+Use `mise upgrade --global -y` to update global tools rather than their built-in updaters (for Pi, use `pi update` only for extensions). After validating the updated tools, synchronize the generated snapshot into the repository with `chezmoi add ~/.config/mise/mise.lock` followed by `chezmoi forget --force ~/.config/mise/locks && chezmoi add --recursive --exact ~/.config/mise/locks` (rebuild the source-side lock directory without deleting installed locks); review the Git diff before committing. Keep the lockfile and sidecars together.
+
+Mermaid currently has a temporary 70-day minimum release age because the newer Puppeteer dependency graph fails aube’s no-downgrade trust policy. Remove this delay only after verifying a newer dependency graph passes without exceptions.
+
 ## Validation
 
 Run `bash scripts/check/all.sh` to check syntax, rendered configurations, permissions, and key behaviors in isolated environments. The checks require no root access and do not install packages or modify hardware. Desktop drivers, Wayland, audio, and Kanata still require validation on the target machine.
