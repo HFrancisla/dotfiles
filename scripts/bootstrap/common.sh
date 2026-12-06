@@ -245,7 +245,7 @@ setup_uv_python() {
 	fi
 
 	info "使用 uv 安装默认 Python: $python_request"
-	if ! uv python install "$python_request"; then
+	if ! uv python install --default "$python_request"; then
 		error "uv Python 安装失败: $python_request"
 		return 1
 	fi
@@ -254,17 +254,7 @@ setup_uv_python() {
 		error "uv 无法解析受管 Python: $python_request"
 		return 1
 	}
-	mkdir -p "$HOME/.local/bin"
-	ln -sfn "$managed_python" "$HOME/.local/bin/python"
-	ln -sfn "$managed_python" "$HOME/.local/bin/python3"
 	export PATH="$HOME/.local/bin:$PATH"
-
-	# Python 解释器只由 uv 主动管理；清理旧 dotfiles 留下的 mise Python 安装和 shim。
-	if grep -q '^python[[:space:]]' < <(mise ls --installed python 2>/dev/null); then
-		info "移除 mise 遗留 Python 安装..."
-		mise uninstall --all --yes python
-		mise reshim
-	fi
 
 	for cmd in python python3; do
 		actual=$(type -P "$cmd" 2>/dev/null) || actual=""
@@ -275,6 +265,14 @@ setup_uv_python() {
 	done
 
 	success "uv Python 运行时已就绪 ($python_request)"
+}
+
+setup_uv_tools() {
+	step "安装 uv CLI 工具"
+	local requirement
+	for requirement in chardet diff-cover hf nvitop ruff sqlfluff tau-ai==0.4.4 yamllint yt-dlp; do
+		uv tool install "$requirement"
+	done
 }
 
 install_rustup() {
@@ -415,26 +413,17 @@ resolve_git_identity() {
 }
 
 resolve_dotfiles_source() {
-	local source="${DOTFILES_SOURCE_DIR:-}"
-	local repo="${DOTFILES_REPO_URL:-https://github.com/HFrancisla/dotfiles.git}"
 	local script_dir repo_root
-
-	# 直接从已 clone/fork 的仓库运行时，优先把当前仓库作为唯一 chezmoi source。
-	if [[ -z "$source" && -f "${BASH_SOURCE[0]}" ]]; then
-		script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-		repo_root=$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || true)
-		if [[ -n "$repo_root" && -f "$repo_root/.chezmoi.toml.tmpl" ]]; then
-			source="$repo_root"
-		fi
+	script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+	repo_root=$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null) || {
+		error "必须从本地 dotfiles Git 仓库运行安装器"
+		return 1
+	}
+	if [[ ! -f "$repo_root/.chezmoi.toml.tmpl" ]]; then
+		error "未找到 dotfiles source: $repo_root"
+		return 1
 	fi
-
-	# raw URL 执行时没有本地仓库上下文，保留当前个人工作区布局作为默认值。
-	if [[ -z "$source" ]]; then
-		source="$HOME/workspace/personal/dotfiles"
-	fi
-
-	DOTFILES_RESOLVED_SOURCE=$(realpath -m "$source")
-	DOTFILES_RESOLVED_REPO="$repo"
+	DOTFILES_RESOLVED_SOURCE=$(realpath "$repo_root")
 }
 
 backup_managed_targets() {
@@ -494,26 +483,8 @@ apply_dotfiles() {
 
 	resolve_dotfiles_source
 	local CHEZMOI_SOURCE="$DOTFILES_RESOLVED_SOURCE"
-	local DOTFILES_REPO="$DOTFILES_RESOLVED_REPO"
-
-	# 开发仓库本身就是唯一的 chezmoi source，不再维护 ~/.local/share/chezmoi 的第二份 clone。
-	if [ ! -e "$CHEZMOI_SOURCE/.git" ]; then
-		info "正在克隆 dotfiles 开发仓库到: $CHEZMOI_SOURCE"
-
-		if [ -d "$CHEZMOI_SOURCE" ]; then
-			local backup_name
-			backup_name="${CHEZMOI_SOURCE}.bak.$(date +%Y%m%d%H%M%S)"
-			warn "发现已存在的非 Git 目录，正在备份到: $backup_name"
-			mv "$CHEZMOI_SOURCE" "$backup_name"
-		fi
-
-		mkdir -p "$(dirname "$CHEZMOI_SOURCE")"
-		git clone "$DOTFILES_REPO" "$CHEZMOI_SOURCE"
-		success "dotfiles 开发仓库克隆完成"
-	else
-		info "使用已有 dotfiles 开发仓库；不自动 pull/rebase 或修改 Git 工作区"
-		git -C "$CHEZMOI_SOURCE" rev-parse --is-inside-work-tree >/dev/null
-	fi
+	# 安装逻辑、配置与锁文件来自同一份 checkout，不自动拉取或修改 Git 工作区。
+	info "使用当前 dotfiles 仓库: $CHEZMOI_SOURCE"
 
 	resolve_git_identity
 	# 显式提供 promptString 数据并关闭 TTY，首次初始化也不会中途询问 Git 身份。

@@ -117,7 +117,9 @@ def check_installer(name, home):
         check=True,
     )
     dest = home / ".probe"
-    script = home / "apply.sh"
+    script = source / "scripts/apply.sh"
+    script.parent.mkdir()
+    (source / ".chezmoiignore").write_text("scripts/\n")
     script.write_text(
         'set -Eeuo pipefail\nYELLOW= BOLD= NC=\n'
         'step() { :; }\ninfo() { printf "%s\\n" "$*"; }\n'
@@ -162,7 +164,7 @@ def check_installer(name, home):
 
     # Use the actual entrypoint guard with a harmless main; the piped script
     # must not supply stdin to child commands.
-    entry = platform_text[platform_text.index("# raw URL 管道执行时，子命令"):]
+    entry = platform_text[platform_text.index("# 安装命令统一使用非交互 stdin；sudo 从 TTY 获取授权。"):]
     pipe_script = home / "pipe.sh"
     pipe_script.write_text(
         'set -eu\nerror() { printf "%s\\n" "$*" >&2; }\n'
@@ -180,26 +182,19 @@ def check_installer(name, home):
     )
     assert no_tty.returncode != 0 and "TTY" in no_tty.stderr, no_tty
 
-    # A piped/raw platform script has no sibling common.sh. Verify that its
-    # loader downloads, sources, and then removes the temporary shared file.
+    # Only a local sibling common.sh may be loaded; missing files must fail.
     loader = home / "loader.sh"
     loader.write_text(
-        'set -Eeuo pipefail\nerror() { printf "%s\\n" "$*" >&2; }\n'
-        'curl() { test "$1" = -fsSL && test "$2" = "$DOTFILES_BOOTSTRAP_COMMON_URL" '
-        '&& test "$3" = -o && cp "$COMMON_SOURCE" "$4"; }\n'
+        'set -Eeuo pipefail\n'
         + function(platform_text, "load_bootstrap_common")
         + 'load_bootstrap_common\ndeclare -F prepare_sudo >/dev/null\n'
     )
-    result = subprocess.run(
-        ["bash", str(loader)],
-        check=False, env={
-            **env,
-            "COMMON_SOURCE": str(BOOTSTRAP / "common.sh"),
-            "DOTFILES_BOOTSTRAP_COMMON_URL": "https://example.invalid/common.sh",
-        },
-        cwd=home,
-        capture_output=True,
-    )
+    result = subprocess.run(["bash", str(loader)], check=False, env=env,
+                            cwd=home, capture_output=True)
+    assert result.returncode != 0, result
+    (home / "common.sh").write_text(COMMON)
+    result = subprocess.run(["bash", str(loader)], check=False, env=env,
+                            cwd=home, capture_output=True)
     assert result.returncode == 0, result
 
     # A failed downloader must never run partial script content or report success.
@@ -271,11 +266,14 @@ mise() {
     test "$1" = python || return 81
     case "$2" in
         install)
-            test "$3" = cpython && test "$#" = 3 || return 82
+            test "$3" = --default && test "$4" = cpython && test "$#" = 4 || return 82
             managed="$HOME/.local/share/uv/python/cpython-3.15-test/bin/python3.15"
             mkdir -p "${managed%/*}"
             printf '#!/bin/sh\nexit 0\n' >"$managed"
             chmod +x "$managed"
+            mkdir -p "$HOME/.local/bin"
+            ln -sfn "$managed" "$HOME/.local/bin/python"
+            ln -sfn "$managed" "$HOME/.local/bin/python3"
             ;;
         find)
             test "$3" = cpython && test "$4" = --managed-python || return 83
@@ -295,9 +293,22 @@ mise() {
     assert result.returncode != 0, result
     (uv_config / ".python-version").write_text("cpython\n")
 
+    tools_mock = (
+        functions
+        + 'uv() { test "$1" = tool && test "$2" = install && test "$#" = 3 || return 81; printf "%s\\n" "$3"; }\n'
+        + function(text, "setup_uv_tools")
+        + "setup_uv_tools\n"
+    )
+    result = subprocess.run(["bash", "-c", tools_mock], env=env, cwd=home,
+                            check=True, capture_output=True, text=True)
+    assert result.stdout.splitlines() == [
+        "chardet", "diff-cover", "hf", "nvitop", "ruff", "sqlfluff",
+        "tau-ai==0.4.4", "yamllint", "yt-dlp",
+    ], result
+
     print(
         f"{name}: non-interactive chezmoi init/apply, pager isolation, repeat, "
-        "conflict overwrite, raw pipe, no-TTY, downloader, mise and uv checks passed"
+        "conflict overwrite, stdin isolation, local loader, no-TTY, downloader, mise and uv checks passed"
     )
 
 
@@ -346,7 +357,7 @@ def check_prerequisites(home):
     subprocess.run(["bash", "-c", ubuntu_mock], env={**env, "MISSING": "1"},
                    cwd=home, check=True)
     assert (home / "apt-log").read_text().splitlines() == [
-        "-n apt-get update -qq",
+        "-n apt-get update -qq -o APT::Update::Error-Mode=any",
         "-n apt-get install -y -qq libreadline-dev libncurses-dev pkgconf",
     ]
 
@@ -642,9 +653,10 @@ def check_identity_and_source_policy(home):
         probe = repo / "source-probe.sh"
         probe.write_text(
             'set -Eeuo pipefail\n'
+            + 'error() { printf "%s\\n" "$*" >&2; }\n'
             + function(text, "resolve_dotfiles_source")
             + 'resolve_dotfiles_source\n'
-            + 'printf "%s|%s\\n" "$DOTFILES_RESOLVED_SOURCE" "$DOTFILES_RESOLVED_REPO"\n'
+            + 'printf "%s\\n" "$DOTFILES_RESOLVED_SOURCE"\n'
         )
         result = subprocess.run(
             ["bash", str(probe)],
@@ -653,25 +665,16 @@ def check_identity_and_source_policy(home):
             capture_output=True,
             text=True,
         )
-        expected = f"{repo.resolve()}|https://github.com/HFrancisla/dotfiles.git"
+        expected = str(repo.resolve())
         assert result.returncode == 0 and result.stdout.strip() == expected, result
 
-        custom_source = home / f"{installer}.custom-source"
-        result = subprocess.run(
-            ["bash", str(probe)],
-            check=False, env={
-                **env,
-                "DOTFILES_SOURCE_DIR": str(custom_source),
-                "DOTFILES_REPO_URL": "https://example.invalid/fork/dotfiles.git",
-            },
-            cwd=home,
-            capture_output=True,
-            text=True,
-        )
-        expected = f"{custom_source.resolve()}|https://example.invalid/fork/dotfiles.git"
-        assert result.returncode == 0 and result.stdout.strip() == expected, result
+        outside = home / f"{installer}.outside.sh"
+        outside.write_text(probe.read_text())
+        result = subprocess.run(["bash", str(outside)], check=False, env=env,
+                                cwd=home, capture_output=True)
+        assert result.returncode != 0, result
 
-    print("Git identity ownership and local-fork/source override checks passed")
+    print("Git identity ownership and local checkout checks passed")
 
 
 def check_desktop_local(home):

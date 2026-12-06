@@ -3,8 +3,9 @@ export VISUAL="nvim"
 export PAGER="less"
 export LESS="-R"
 
+# Config/data/state use the paths deployed by chezmoi and application configs.
 export XDG_CONFIG_HOME="$HOME/.config"
-export XDG_CACHE_HOME="$HOME/.cache"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export XDG_DATA_HOME="$HOME/.local/share"
 export XDG_STATE_HOME="$HOME/.local/state"
 
@@ -25,26 +26,32 @@ export IREDIS_CONFIG="$XDG_CONFIG_HOME/iredis/iredisrc"
 # 项目 venv > mise/uv/rustup > 显式 Homebrew 工具 > system > Homebrew 通用 bin。
 typeset -U path PATH
 
+typeset -a _dotfiles_brew_priority _dotfiles_brew_tail _dotfiles_wsl _dotfiles_inherited
+# Drop stale or empty inherited entries (for example /snap/bin without snap).
+for _dotfiles_dir in "${path[@]}"; do
+    [[ -d "$_dotfiles_dir" ]] && _dotfiles_inherited+=("$_dotfiles_dir")
+done
 if [[ -d /home/linuxbrew/.linuxbrew ]]; then
     export HOMEBREW_PREFIX=/home/linuxbrew/.linuxbrew
     export HOMEBREW_NO_ANALYTICS=1
     export HOMEBREW_NO_ENV_HINTS=1
+    _dotfiles_brew_priority=("$HOMEBREW_PREFIX/opt/llvm/bin" "$HOMEBREW_PREFIX/opt/libpq/bin" "$HOMEBREW_PREFIX/opt/yazi/bin")
+    _dotfiles_brew_tail=("$HOMEBREW_PREFIX/bin" "$HOMEBREW_PREFIX/sbin")
 fi
+[[ -d /usr/lib/wsl/lib ]] && _dotfiles_wsl=(/usr/lib/wsl/lib)
 
 path=(
-    "$HOME/.local/share/mise/shims"
+    "$XDG_DATA_HOME/mise/shims"
     "$HOME/bin"
     "$HOME/.local/bin"
     "$HOME/.cargo/bin"
-    /home/linuxbrew/.linuxbrew/opt/llvm/bin
-    /home/linuxbrew/.linuxbrew/opt/libpq/bin
-    /home/linuxbrew/.linuxbrew/opt/yazi/bin
-    /usr/lib/wsl/lib
+    "${_dotfiles_brew_priority[@]}"
+    "${_dotfiles_wsl[@]}"
     /usr/local/bin /usr/local/sbin /usr/sbin /usr/bin /sbin /bin
-    /home/linuxbrew/.linuxbrew/bin
-    /home/linuxbrew/.linuxbrew/sbin
-    $path
+    "${_dotfiles_brew_tail[@]}"
+    "${_dotfiles_inherited[@]}"
 )
+unset _dotfiles_brew_priority _dotfiles_brew_tail _dotfiles_wsl _dotfiles_inherited _dotfiles_dir
 
 if [[ -n "${VIRTUAL_ENV:-}" && -d "$VIRTUAL_ENV/bin" ]]; then
     path=("$VIRTUAL_ENV/bin" $path)

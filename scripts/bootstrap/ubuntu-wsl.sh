@@ -1,5 +1,5 @@
 #!/bin/bash
-# Ubuntu / WSL bootstrap。可在仓库中直接执行，也可从 raw URL 管道执行。
+# Ubuntu / WSL bootstrap。从本地仓库运行。
 
 set -Eeuo pipefail
 umask 022
@@ -12,28 +12,17 @@ fi
 trap 'echo -e "\033[0;31m[ERROR]\033[0m 安装过程中发生错误 (行 $LINENO)，请检查输出信息" >&2; exit 1' ERR
 
 load_bootstrap_common() {
-	local script_path="${BASH_SOURCE[0]:-}" common_path common_url common_tmp
-
-	if [[ -n "$script_path" && -f "$script_path" ]]; then
-		common_path="$(cd "$(dirname "$script_path")" && pwd)/common.sh"
-		if [[ -r "$common_path" ]]; then
-			# common.sh 路径由当前入口脚本动态解析。
-			# shellcheck disable=SC1090,SC1091
-			source "$common_path"
-			return 0
-		fi
-	fi
-
-	common_url="${DOTFILES_BOOTSTRAP_COMMON_URL:-https://raw.githubusercontent.com/HFrancisla/dotfiles/main/scripts/bootstrap/common.sh}"
-	common_tmp=$(mktemp)
-	if ! curl -fsSL "$common_url" -o "$common_tmp"; then
-		rm -f -- "$common_tmp"
-		printf '[ERROR] 无法下载 bootstrap 公共逻辑: %s\n' "$common_url" >&2
-		return 1
-	fi
-	# shellcheck source=/dev/null
-	source "$common_tmp"
-	rm -f -- "$common_tmp"
+    local script_path="${BASH_SOURCE[0]:-}" common_path
+    if [[ -n "$script_path" && -f "$script_path" ]]; then
+        common_path="$(cd "$(dirname "$script_path")" && pwd)/common.sh"
+        if [[ -r "$common_path" ]]; then
+            # shellcheck disable=SC1090,SC1091
+            source "$common_path"
+            return 0
+        fi
+    fi
+    printf '[ERROR] 请先 clone dotfiles 仓库，再执行本地安装脚本。\n' >&2
+    return 1
 }
 
 load_bootstrap_common
@@ -85,7 +74,7 @@ install_prerequisites() {
 
 	# 使用实体包，避免虚拟包或过渡包导致重复安装；Lua 由 mise 编译。
 	local prerequisites=(
-		git curl zsh build-essential
+		git curl zsh build-essential python3
 		libreadline-dev libncurses-dev pkgconf
 		procps psmisc file bind9-dnsutils gnupg iproute2 openssh-client
 		strace ltrace bpftrace bpfcc-tools bubblewrap
@@ -104,7 +93,7 @@ install_prerequisites() {
 	done
 	if [ ${#missing[@]} -gt 0 ]; then
 		info "安装缺失的基础依赖: ${missing[*]}"
-		sudo -n apt-get update -qq
+		sudo -n apt-get update -qq -o APT::Update::Error-Mode=any
 		sudo -n apt-get install -y -qq "${missing[@]}"
 	fi
 
@@ -360,7 +349,7 @@ main() {
 	detect_os
 	prepare_sudo
 	# 与 .zshenv 的固定 XDG 布局一致，且不加载调用目录的项目级 mise 配置。
-	export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+	export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 	export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
 	cd "$HOME"
 	install_prerequisites
@@ -371,6 +360,7 @@ main() {
 	apply_dotfiles
 	setup_mise
 	setup_uv_python
+	setup_uv_tools
 	install_rustup
 	setup_neovim_providers
 	install_oh_my_zsh
@@ -382,7 +372,7 @@ main() {
 	print_summary
 }
 
-# raw URL 管道执行时，子命令不得读取 Bash 自身的脚本输入流。
+# 安装命令统一使用非交互 stdin；sudo 从 TTY 获取授权。
 if ! ( : </dev/tty ) 2>/dev/null; then
 	error "安装需要可用的交互式终端 (TTY)，请在终端中运行"
 	exit 1

@@ -29,14 +29,13 @@ name = ''
 email = ''
 TOML
 empty_identity=(chezmoi --config "$tmp/chezmoi-empty-identity.toml" --source "$root")
-
 echo '[1] syntax and static analysis'
 test ! -e install_arch.sh
 test ! -e install_desktop_arch.sh
 test ! -e install_ubuntu_wsl.sh
 for f in scripts/bootstrap/*.sh scripts/check/all.sh dot_config/waybar/scripts/*.sh; do bash -n "$f"; done
 sh -n private_dot_ssh/modify_private_config
-shellcheck -S warning scripts/bootstrap/*.sh scripts/check/all.sh dot_config/waybar/scripts/*.sh
+shellcheck -x -S warning scripts/bootstrap/*.sh scripts/check/all.sh dot_config/waybar/scripts/*.sh
 for installer in scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh; do
     grep -Eq '^[[:space:]]*shellcheck[[:space:]]*(#.*)?$' "$installer"
 done
@@ -60,7 +59,7 @@ assert mermaid['allow_builds'] == ['puppeteer'], mermaid
 with open('dot_config/uv/uv.toml', 'rb') as f:
     uv = tomllib.load(f)
 assert uv['python-preference'] == 'only-managed', uv
-assert uv['index-url'] == 'https://mirrors.aliyun.com/pypi/simple', uv
+assert 'index-url' not in uv, uv
 PY
 assert_not 'Arch packages must not duplicate mise-owned uv' grep -Eq '^[[:space:]]*uv[[:space:]]*$' < <(sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
 assert_not 'Ubuntu packages must not duplicate mise-owned uv' grep -Eq '^[[:space:]]*uv[[:space:]]*$' < <(sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
@@ -74,9 +73,6 @@ assert_not 'Ubuntu prerequisites must not install PostgreSQL server/client dupli
 assert_not '.zshenv must not own MySQL history' grep -q 'MYSQL_HISTFILE' dot_zshenv
 assert_not '.zshenv must not mutate CONDA_PREFIX' grep -q 'CONDA_PREFIX' dot_zshenv
 assert_not '.zshenv must not retain legacy PATH helper' grep -q 'dotfiles_path_prefix' dot_zshenv
-assert_not 'sysup must not mutate Python ownership' grep -Eq 'uv python|managed_python|ln -sfn|mkdir -p' < <(sed -n '/^sysup() {/,/^}/p' dot_config/zsh/alias.zsh.tmpl)
-grep -q 'uv tool upgrade --all' dot_config/zsh/alias.zsh.tmpl
-grep -Fxq '        brew upgrade -y &&' < <(sed -n '/^sysup() {/,/^}/p' dot_config/zsh/alias.zsh.tmpl)
 assert_not 'Ubuntu Homebrew packages must not duplicate system Git' grep -Eq '^[[:space:]]*git[[:space:]]*$' < <(sed -n '/local CORE_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
 test -d dot_config/nvim/lua/exact_plugins
 test ! -e dot_config/nvim/lua/plugins
@@ -112,13 +108,13 @@ for installer in ("scripts/bootstrap/arch.sh", "scripts/bootstrap/ubuntu-wsl.sh"
     assert "read -rp" not in combined
     assert 'main "$@" </dev/null' in platform
     assert 'source "$common_path"' in platform
-    assert "DOTFILES_BOOTSTRAP_COMMON_URL" in platform
+    assert "DOTFILES_BOOTSTRAP_COMMON_URL" not in platform
     assert 'sudo -n chsh -s "$zsh_path" "$username"' in common
     assert '--promptString "Git 提交者姓名=$DOTFILES_RESOLVED_GIT_NAME"' in common
     assert '--promptString "Git 提交者邮箱=$DOTFILES_RESOLVED_GIT_EMAIL"' in common
     identity_region = function(common, "resolve_git_identity")
     assert "git log" not in identity_region and "git -C" not in identity_region
-    assert "DOTFILES_SOURCE_DIR" in common and "DOTFILES_REPO_URL" in common
+    assert "DOTFILES_SOURCE_DIR" not in common and "DOTFILES_REPO_URL" not in common
     assert '"$(uname -m)" != "x86_64"' in platform
     if installer == "scripts/bootstrap/ubuntu-wsl.sh":
         assert 'dpkg --compare-versions "$VERSION_ID" ge 24.04' in platform
@@ -142,22 +138,12 @@ for installer in ("scripts/bootstrap/arch.sh", "scripts/bootstrap/ubuntu-wsl.sh"
     assert 'MISE_JOBS=1' in mise_region and 'MISE_HTTP_DOWNLOAD_TIMEOUT=10m' in mise_region
     assert 'timeout --signal=TERM --kill-after=30s 20m mise install --locked --yes --jobs 1' in mise_region
     uv_region = function(common, "setup_uv_python")
-    assert 'uv python install "$python_request"' in uv_region
+    assert 'uv python install --default "$python_request"' in uv_region
     assert 'uv python find "$python_request" --managed-python' in uv_region
-    assert 'ln -sfn "$managed_python" "$HOME/.local/bin/python"' in uv_region
-    assert 'ln -sfn "$managed_python" "$HOME/.local/bin/python3"' in uv_region
-    assert 'mise uninstall --all --yes python' in uv_region
+    assert 'mise uninstall' not in uv_region
     provider_region = function(common, "setup_neovim_providers")
     assert 'uv python find "$python_request" --managed-python' in provider_region
     assert 'uv venv --python "$managed_python"' in provider_region
-    ownership_region = function(common, "verify_runtime_ownership")
-    assert 'mise config get tools.python' in ownership_region
-    assert 'mise ls --installed python' in ownership_region
-    assert 'uv python find cpython --managed-python' in ownership_region
-    assert 'env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c' in ownership_region
-    assert 'expected="/usr/bin/$tool"' in ownership_region
-    assert '"psql-owner"' in ownership_region
-    assert 'postgres mysqld mariadbd redis-server redis-sentinel' in ownership_region
     post_check = function(common, "post_install_check")
     assert 'resolved=$(type -P "$tool"' in post_check
     assert 'resolved=$(command -v "$tool"' not in post_check
@@ -294,6 +280,7 @@ for tool, request in config['tools'].items():
 assert sidecars == {p.parent for p in (root / 'locks').rglob('aube-lock.yaml')}, sidecars
 PYLOCK
     zsh -n "$dest/.config/zsh/alias.zsh"
+    zsh -n "$dest/.config/zsh/gpall.zsh"
     test "$(git config --file "$dest/.config/git/config" --get user.name)" = 'A # B "quoted" \ path'
     test "$(git config --file "$dest/.config/git/config" --get user.email)" = test@example.invalid
     assert_not 'Git config must defer editor to environment' git config --file "$dest/.config/git/config" --get core.editor >/dev/null
@@ -302,7 +289,7 @@ PYLOCK
     test "$(git config --file "$dest/.config/git/config" --get gpg.program)" = /usr/bin/gpg
     test "$(cat "$dest/.config/uv/.python-version")" = cpython
     grep -qx 'python-preference = "only-managed"' "$dest/.config/uv/uv.toml"
-    grep -qx 'index-url = "https://mirrors.aliyun.com/pypi/simple"' "$dest/.config/uv/uv.toml"
+    assert_not "uv index must be environment-specific" grep -q "^index-url" "$dest/.config/uv/uv.toml"
     test ! -e "$dest/bin/pip"
     test ! -e "$dest/bin/pip3"
     test "$(git config --file "$dest/.config/git/config" --get-all credential.helper | tail -n 1)" = "cache --timeout=3600"
@@ -365,6 +352,54 @@ ssh_effective=$(ssh -G -F "$a/.ssh/config" example.invalid 2>/dev/null)
 grep -q '^serveraliveinterval 60$' <<<"$ssh_effective"
 grep -q '^serveralivecountmax 3$' <<<"$ssh_effective"
 grep -q '^controlmaster auto$' <<<"$ssh_effective"
+
+# Test real rendered sysup functions without package changes.
+for dest in "$u" "$a"; do
+    zsh -f -c '
+        function mock {
+            print -r -- "$*" >> "$LOG"
+            [[ "$*" != "$FAIL" ]] || return 42
+        }
+        function sudo { mock sudo "$@" }
+        function brew { mock brew "$@" }
+        function mise { mock mise "$@" }
+        function uv { mock uv "$@" }
+        function rustup { mock rustup "$@" }
+        function yay { mock yay "$@" }
+        function env {
+            [[ "$1" == PATH=* && "$2" == yay ]] || return 99
+            shift
+            mock "$@"
+        }
+        source "$1"
+        LOG="$2"
+        initial=$PWD
+        for FAIL in "" "sudo apt-get update -o APT::Update::Error-Mode=any" "brew update" "uv tool upgrade --all"; do
+            : > "$LOG"
+            sysup > "$LOG.out"
+            rc=$?
+            output=$(<"$LOG.out")
+            [[ "$PWD" == "$initial" ]] || exit 1
+            calls=$(<"$LOG")
+            [[ "$calls" == *"mise upgrade --global -y"* && "$calls" == *"rustup update"* ]] || exit 1
+            if [[ "$3" == ubuntu ]]; then
+                [[ "$calls" == *"sudo apt-get update -o APT::Update::Error-Mode=any"* && "$calls" == *"brew update"* ]] || exit 1
+                if [[ "$FAIL" == sudo* ]]; then
+                    [[ $rc == 1 && "$calls" != *"sudo apt-get upgrade -y"* && "$calls" == *"brew upgrade -y"* ]] || exit 1
+                elif [[ "$FAIL" == "brew update" ]]; then
+                    [[ $rc == 1 && "$calls" != *"brew upgrade -y"* ]] || exit 1
+                fi
+            else
+                [[ "$calls" == *"yay -Syu"* ]] || exit 1
+            fi
+            if [[ "$FAIL" == "uv tool upgrade --all" ]]; then
+                [[ $rc == 1 && "$output" == *"uv tools (42)"* ]] || exit 1
+            elif [[ -z "$FAIL" || "$3" == arch ]]; then
+                [[ $rc == 0 ]] || exit 1
+            fi
+        done
+    ' _ "$dest/.config/zsh/alias.zsh" "$tmp/sysup.log" "$([[ "$dest" == "$u" ]] && echo ubuntu || echo arch)"
+done
 
 echo '[4] database pager behavior'
 mkdir -p "$u/.local/state/"{mycli,pgcli,iredis}
@@ -517,7 +552,9 @@ test "$(PATH="$tmp/bin:$PATH" GPU_MOCK=N/A "$gpu")" = '42%'
 
 echo '[6] Zsh PATH, history, aliases, proxy and Git workflow'
 zsh -f -c '
+  path+=(/nonexistent-dotfiles-path)
   source "$1"
+  [[ ":$PATH:" != *:/nonexistent-dotfiles-path:* ]] || exit 1
   [[ "$LESSHISTFILE" == "$XDG_STATE_HOME/less/history" ]] || exit 1
   first=$PATH
   source "$1"
@@ -575,7 +612,7 @@ env -u NAME -u VERSION -u ID -u ID_LIKE -u PRETTY_NAME -u VERSION_ID \
         source "$2"
         [[ "$HISTFILE" == "$XDG_STATE_HOME/zsh/history" ]] || exit 1
         [[ "$HISTSIZE" == 10000 && "$SAVEHIST" == 10000 ]] || exit 1
-        [[ -o HIST_IGNORE_DUPS && -o HIST_IGNORE_ALL_DUPS && -o HIST_REDUCE_BLANKS && -o SHARE_HISTORY ]] || exit 1
+        [[ -o HIST_IGNORE_ALL_DUPS && -o HIST_REDUCE_BLANKS && -o SHARE_HISTORY ]] || exit 1
         [[ -z "${NAME+x}${VERSION+x}${ID+x}${ID_LIKE+x}${PRETTY_NAME+x}${VERSION_ID+x}" ]] || exit 1
         if export -p | grep -Eq " (HISTFILE|HISTSIZE|SAVEHIST)="; then exit 1; fi
         print -s -- xdg-history-probe
@@ -606,6 +643,8 @@ PATH="$tmp/bin:$PATH" zsh -f -c '
     export WSL_MODE=nat
     proxy >/dev/null && [[ "$http_proxy" == http://172.20.0.1:7890 ]] || exit 1
     proxy 192.0.2.1 >/dev/null && [[ "$all_proxy" == socks5h://192.0.2.1:7890 ]] || exit 1
+    proxy 192.0.2.1 8080 >/dev/null && [[ "$http_proxy" == http://192.0.2.1:8080 && "$NO_PROXY" == *localhost* ]] || exit 1
+    proxy 192.0.2.1 65536 >/dev/null 2>&1 && exit 1
     unproxy >/dev/null
     [[ -z "${http_proxy+x}${HTTP_PROXY+x}${all_proxy+x}${ALL_PROXY+x}" ]]
 ' _ "$tmp/proxy.zsh"

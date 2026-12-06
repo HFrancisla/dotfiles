@@ -22,9 +22,9 @@
 | Arch + Kanata | `bash scripts/bootstrap/arch.sh --kanata` |
 | Arch 桌面（基础安装完成后） | `bash scripts/bootstrap/arch-desktop.sh` |
 
-`arch.sh` 与 `ubuntu-wsl.sh` 只保留平台差异，共享逻辑位于 `scripts/bootstrap/common.sh`。从本地 clone/fork 运行时会直接加载同目录的公共脚本；通过 GitHub raw URL 管道执行时，如果本地不存在公共脚本，则默认从本仓库 `main` 分支下载。对 fork 或其他分支执行 raw 脚本时，可通过 `DOTFILES_BOOTSTRAP_COMMON_URL` 指定与入口脚本匹配的 `common.sh`。
+先将仓库 clone 到本地，再从该 checkout 执行安装命令。安装器直接使用当前仓库作为唯一的 chezmoi source，不支持 raw URL 管道安装，也不会自动 clone、pull、rebase 或修改工作区，确保脚本、配置与锁文件来自同一版本。
 
-从已有 clone/fork 启动时，该 Git 仓库会自动成为唯一的 chezmoi source，安装器不会自动 pull、rebase 或修改其工作区。Raw URL 安装默认使用 `~/workspace/personal/dotfiles` 和 `https://github.com/HFrancisla/dotfiles.git`；可分别通过 `DOTFILES_SOURCE_DIR` 与 `DOTFILES_REPO_URL` 覆盖。
+平台入口保留各自的软件包和硬件差异，共享安装、部署及验证逻辑集中在 `scripts/bootstrap/common.sh`。
 
 Git identity 不从 dotfiles 仓库作者推断。优先使用 `DOTFILES_GIT_NAME` 与 `DOTFILES_GIT_EMAIL`，其次使用当前用户的全局 Git 配置；信息不完整时不生成 `user.name` / `user.email`，安装仍继续。
 
@@ -46,14 +46,18 @@ Git identity 不从 dotfiles 仓库作者推断。优先使用 `DOTFILES_GIT_NAM
 
 AGY 的 `agy`、`agy1`、`agy2` 默认使用 `--dangerously-skip-permissions` 自动批准工具权限；多账号 profile 只隔离配置和凭据，并非文件系统安全沙箱。tmux 前缀键使用 `Ctrl+Space`，如与输入法快捷键冲突，应调整输入法快捷键。
 
-## mise 工具更新
+## 日常维护
 
-全局工具由 mise 管理，npm 工具使用其内置 aube 安装器。`~/.config/mise/mise.lock` 与 `locks/` 固定工具版本、制品元数据和 npm 完整依赖图，bootstrap 使用 `mise install --locked` 安装。
+`sysup` 是 Zsh 更新函数，按平台升级系统包、Homebrew（Ubuntu）、mise 全局工具、uv CLI 和 Rust。各管理器独立执行，APT 索引失败时跳过 APT 升级，其他阶段仍继续；最终汇总失败并返回非零状态。使用 `uv tool list`、`chezmoi verify` 等原生命令检查日常状态，bootstrap 自带运行时归属验证。
 
-使用 `mise upgrade --global -y` 更新全局工具，不使用各工具自身的 updater；Pi 仅用 `pi update` 更新扩展。验证更新后的工具后，先执行 `chezmoi add ~/.config/mise/mise.lock`，再执行 `chezmoi forget --force ~/.config/mise/locks && chezmoi add --recursive --exact ~/.config/mise/locks` 重建 source 侧 sidecar 快照，提交前检查 Git diff。锁文件与 sidecar 必须一起更新。
+系统包管理器提供基础工具链，Ubuntu 的 Homebrew 提供通用 CLI，mise 管理 Node、Go、Java、Lua、uv 等全局开发工具，uv 管理 Python 解释器及独立 CLI，Rustup 管理 Rust。全局 uv CLI 安装清单集中在 `common.sh` 的 `setup_uv_tools()`。全局 Python 使用 uv 原生 `uv python install --default cpython` 管理。默认使用 PyPI，需要镜像时按环境设置 `UV_DEFAULT_INDEX`。
+
+全局 npm 工具通过 mise 内置 aube 安装器管理。`~/.config/mise/mise.lock` 与 `locks/` 固定工具版本、制品元数据和 npm 完整依赖图，bootstrap 使用 `mise install --locked` 安装。更新并验证全局工具后，执行 `chezmoi add ~/.config/mise/mise.lock`，再执行 `chezmoi forget --force ~/.config/mise/locks && chezmoi add --recursive --exact ~/.config/mise/locks` 重建 source 侧 sidecar 快照（需要先 forget，避免残留旧版本）。随后检查 Git diff，锁与 sidecar 一起提交；若同步中断，重新执行同步命令。不要使用 mise 所管理工具的自身 updater；Pi 仅用 `pi update` 更新扩展。
 
 Mermaid 暂时设置了 70 天最小发布时间，以避开当前较新的 Puppeteer 依赖图触发 aube no-downgrade 信任策略的问题；只有确认新的依赖图无需例外即可通过后再移除该限制。
 
+Zsh 自定义函数与 alias 集中在 `alias.zsh.tmpl` 和 `dot_zshrc`，仅较长的 Git 批量更新函数单独放在 `gpall.zsh`。`proxy [host] [port]` 支持 WSL 自动识别 NAT/mirrored 网络、显式地址及端口，并保留本地服务的代理排除项；`unproxy` 取消代理。Docker 的 `dprune` 不再默认清理 volumes，仅使用现代 Compose 子命令。
+
 ## 验证
 
-执行 `bash scripts/check/all.sh` 运行语法、静态分析、bootstrap 行为、chezmoi 渲染/应用、权限以及关键工具行为回归。检查过程不需要 root，不安装软件包，也不操作硬件。桌面驱动、Wayland、音频和 Kanata 仍需在目标 Arch 机器上做最终实机验证。
+执行 `bash scripts/check/all.sh`，按静态检查、bootstrap 行为、配置渲染、数据库、GPU、Zsh、应用配置七组运行回归。统一 Shell 测试入口与 Python 安装行为测试保留原有验证覆盖，并模拟更新阶段失败。检查过程不需要 root，不安装软件包，也不操作硬件。桌面驱动、Wayland、音频和 Kanata 仍需在目标 Arch 机器上做最终实机验证。

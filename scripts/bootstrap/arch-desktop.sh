@@ -30,7 +30,7 @@ fi
 
 # AUR 构建固定优先使用系统工具链。
 export PATH="/usr/bin:$PATH"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
 
 if ! command -v yay &>/dev/null; then

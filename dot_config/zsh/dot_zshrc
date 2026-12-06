@@ -65,7 +65,6 @@ HISTFILE="$XDG_STATE_HOME/zsh/history"
 HISTSIZE=10000
 SAVEHIST=10000
 typeset +x HISTFILE HISTSIZE SAVEHIST
-setopt HIST_IGNORE_DUPS
 setopt HIST_IGNORE_ALL_DUPS
 setopt HIST_REDUCE_BLANKS
 setopt SHARE_HISTORY
@@ -115,7 +114,10 @@ y() {
 
 # WSL mirrored 使用回环，NAT 使用默认网关；也可显式传入地址。
 proxy() {
-    local host_ip="${1:-}" mode
+    local host_ip="${1:-}" mode port="${2:-7890}"
+    if (( $# > 2 )) || [[ "$port" != <-> ]] || (( port < 1 || port > 65535 )); then
+        print -u2 "Usage: proxy [host] [port]"; return 2
+    fi
     if [[ -z "$host_ip" ]]; then
         if command grep -qiE '(Microsoft|WSL)' /proc/version 2>/dev/null; then
             mode=$(wslinfo --networking-mode 2>/dev/null) || mode=unknown
@@ -134,10 +136,17 @@ proxy() {
         print -u2 "无法确定代理地址，请使用 proxy <host>"
         return 1
     fi
-    export http_proxy="http://${host_ip}:7890" https_proxy="http://${host_ip}:7890"
-    export all_proxy="socks5h://${host_ip}:7890"
+    export http_proxy="http://${host_ip}:${port}" https_proxy="http://${host_ip}:${port}"
+    export all_proxy="socks5h://${host_ip}:${port}"
+    # Preserve explicit exclusions and always bypass local services.
+    local exclusions="${no_proxy:-${NO_PROXY:-}}"
+    local item
+    for item in localhost 127.0.0.1 ::1; do
+        [[ ",$exclusions," == *",$item,"* ]] || exclusions="${exclusions:+$exclusions,}$item"
+    done
+    export no_proxy="$exclusions" NO_PROXY="$exclusions"
     export HTTP_PROXY="$http_proxy" HTTPS_PROXY="$https_proxy" ALL_PROXY="$all_proxy"
-    print -r -- "Proxy has been set to: ${host_ip}:7890"
+    print -r -- "Proxy has been set to: ${host_ip}:${port}"
 }
 
 unproxy() {
