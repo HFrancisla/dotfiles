@@ -4,8 +4,6 @@ LICENSE
 .github/
 .gitignore
 scripts/
-legacy/
-install*.sh
 
 # Neovim 本机状态
 .config/nvim/lazy-lock.json

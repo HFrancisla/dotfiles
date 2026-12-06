@@ -38,6 +38,7 @@ path=(
     "$HOME/.cargo/bin"
     /home/linuxbrew/.linuxbrew/opt/llvm/bin
     /home/linuxbrew/.linuxbrew/opt/libpq/bin
+    /home/linuxbrew/.linuxbrew/opt/yazi/bin
     /usr/lib/wsl/lib
     /usr/local/bin /usr/local/sbin /usr/sbin /usr/bin /sbin /bin
     /home/linuxbrew/.linuxbrew/bin

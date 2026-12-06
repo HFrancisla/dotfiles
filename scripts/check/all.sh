@@ -5,6 +5,15 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+
+assert_not() {
+    local message=$1
+    shift
+    if "$@"; then
+        printf 'Assertion failed: %s\n' "$message" >&2
+        return 1
+    fi
+}
 mkdir -p "$tmp/home" "$tmp/home-arch" "$tmp/bin" "$tmp/drm"
 cat >"$tmp/chezmoi.toml" <<'TOML'
 [data]
@@ -31,10 +40,10 @@ shellcheck -S warning scripts/bootstrap/*.sh scripts/check/all.sh dot_config/way
 for installer in scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh; do
     grep -Eq '^[[:space:]]*shellcheck[[:space:]]*(#.*)?$' "$installer"
 done
-! grep -q 'git-delta' scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh
-! grep -Eq '(^|[[:space:]])delta([[:space:]]|$)' scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh
+assert_not 'bootstrap must not reference git-delta' grep -q 'git-delta' scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh
+assert_not 'bootstrap must not reference delta' grep -Eq '(^|[[:space:]])delta([[:space:]]|$)' scripts/bootstrap/arch.sh scripts/bootstrap/ubuntu-wsl.sh
 grep -q '^uv = "latest"$' dot_config/mise/config.toml
-! grep -Eq '^python[[:space:]]*=' dot_config/mise/config.toml
+assert_not 'mise must not manage Python' grep -Eq '^python[[:space:]]*=' dot_config/mise/config.toml
 test "$(cat dot_config/uv/dot_python-version)" = cpython
 python3 - <<'PY'
 import tomllib
@@ -53,21 +62,22 @@ with open('dot_config/uv/uv.toml', 'rb') as f:
 assert uv['python-preference'] == 'only-managed', uv
 assert uv['index-url'] == 'https://mirrors.aliyun.com/pypi/simple', uv
 PY
-! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
-! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
+assert_not 'Arch packages must not duplicate mise-owned uv' grep -Eq '^[[:space:]]*uv[[:space:]]*$' < <(sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
+assert_not 'Ubuntu packages must not duplicate mise-owned uv' grep -Eq '^[[:space:]]*uv[[:space:]]*$' < <(sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
 grep -Eq '^[[:space:]]*libpq[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
 grep -Eq '^[[:space:]]*postgresql-libs[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
-! grep -Eq '^[[:space:]]*(postgresql(@[0-9]+)?|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
-! grep -Eq '^[[:space:]]*(postgresql|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
-! grep -Eq '^[[:space:]]*redis[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
-! grep -Eq '^[[:space:]]*redis[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
-! grep -Eq '^[[:space:]]*postgresql-client[[:space:]]*$' < <(sed -n '/local prerequisites=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
-! grep -q 'MYSQL_HISTFILE' dot_zshenv
-! grep -q 'CONDA_PREFIX' dot_zshenv
-! grep -q 'dotfiles_path_prefix' dot_zshenv
-! sed -n '/^sysup() {/,/^}/p' dot_config/zsh/alias.zsh.tmpl | grep -Eq 'uv python|managed_python|ln -sfn|mkdir -p'
+assert_not 'Ubuntu DB packages must be client-only' grep -Eq '^[[:space:]]*(postgresql(@[0-9]+)?|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
+assert_not 'Arch DB packages must be client-only' grep -Eq '^[[:space:]]*(postgresql|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
+assert_not 'Ubuntu DB packages must not install Redis server' grep -Eq '^[[:space:]]*redis[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
+assert_not 'Arch DB packages must not install Redis server' grep -Eq '^[[:space:]]*redis[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/arch.sh)
+assert_not 'Ubuntu prerequisites must not install PostgreSQL server/client duplicate' grep -Eq '^[[:space:]]*postgresql-client[[:space:]]*$' < <(sed -n '/local prerequisites=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
+assert_not '.zshenv must not own MySQL history' grep -q 'MYSQL_HISTFILE' dot_zshenv
+assert_not '.zshenv must not mutate CONDA_PREFIX' grep -q 'CONDA_PREFIX' dot_zshenv
+assert_not '.zshenv must not retain legacy PATH helper' grep -q 'dotfiles_path_prefix' dot_zshenv
+assert_not 'sysup must not mutate Python ownership' grep -Eq 'uv python|managed_python|ln -sfn|mkdir -p' < <(sed -n '/^sysup() {/,/^}/p' dot_config/zsh/alias.zsh.tmpl)
 grep -q 'uv tool upgrade --all' dot_config/zsh/alias.zsh.tmpl
-! sed -n '/local CORE_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh | grep -Eq '^[[:space:]]*git[[:space:]]*$'
+grep -Fxq '        brew upgrade -y &&' < <(sed -n '/^sysup() {/,/^}/p' dot_config/zsh/alias.zsh.tmpl)
+assert_not 'Ubuntu Homebrew packages must not duplicate system Git' grep -Eq '^[[:space:]]*git[[:space:]]*$' < <(sed -n '/local CORE_PACKAGES=(/,/^[[:space:]]*)/p' scripts/bootstrap/ubuntu-wsl.sh)
 test -d dot_config/nvim/lua/exact_plugins
 test ! -e dot_config/nvim/lua/plugins
 for ignored in \
@@ -79,53 +89,68 @@ for ignored in \
     '.oh-my-zsh/'; do
     grep -Fxq "$ignored" .chezmoiignore
 done
-! grep -Fxq '.config/nvim/lua/plugins/example.lua' .chezmoiignore
+assert_not 'active Neovim plugin path must not be ignored' grep -Fxq '.config/nvim/lua/plugins/example.lua' .chezmoiignore
 python3 - <<'PY'
 from pathlib import Path
 
 mise_owned = {"node", "pnpm", "tree-sitter", "lua", "luarocks", "java", "go", "uv"}
 uv_owned = {"python", "python3"}
+common = Path("scripts/bootstrap/common.sh").read_text()
+
+
+def function(text, name):
+    marker = f"{name}() {{\n"
+    return marker + text.split(marker, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+
+
 for installer in ("scripts/bootstrap/arch.sh", "scripts/bootstrap/ubuntu-wsl.sh"):
-    text = Path(installer).read_text()
-    assert "set -Eeuo pipefail\numask 022" in text
-    assert text.index("\tprepare_sudo\n") < text.index("\tinstall_prerequisites\n")
-    assert text.count("sudo -v </dev/tty") == 1
-    assert "read -rp" not in text
-    assert 'main "$@" </dev/null' in text
-    assert 'sudo -n chsh -s "$zsh_path" "$username"' in text
-    assert '--promptString "Git 提交者姓名=$DOTFILES_RESOLVED_GIT_NAME"' in text
-    assert '--promptString "Git 提交者邮箱=$DOTFILES_RESOLVED_GIT_EMAIL"' in text
-    identity_region = text[text.index("resolve_git_identity() {"):text.index("resolve_dotfiles_source() {")]
+    platform = Path(installer).read_text()
+    combined = common + "\n" + platform
+    assert "set -Eeuo pipefail\numask 022" in platform
+    assert platform.index("\tprepare_sudo\n") < platform.index("\tinstall_prerequisites\n")
+    assert common.count("sudo -v </dev/tty") == 1
+    assert "read -rp" not in combined
+    assert 'main "$@" </dev/null' in platform
+    assert 'source "$common_path"' in platform
+    assert "DOTFILES_BOOTSTRAP_COMMON_URL" in platform
+    assert 'sudo -n chsh -s "$zsh_path" "$username"' in common
+    assert '--promptString "Git 提交者姓名=$DOTFILES_RESOLVED_GIT_NAME"' in common
+    assert '--promptString "Git 提交者邮箱=$DOTFILES_RESOLVED_GIT_EMAIL"' in common
+    identity_region = function(common, "resolve_git_identity")
     assert "git log" not in identity_region and "git -C" not in identity_region
-    assert "DOTFILES_SOURCE_DIR" in text and "DOTFILES_REPO_URL" in text
-    assert "DOTFILES_BACKUP_EXISTING" in text
-    assert "backup_managed_targets" in text
-    assert 'chezmoi apply -v --force --no-tty --no-pager --color=false' in text
-    assert 'RUSTUP_DIST_SERVER="${RUSTUP_DIST_SERVER:-https://mirrors.ustc.edu.cn/rust-static}"' in text
-    assert 'RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT:-https://mirrors.ustc.edu.cn/rust-static/rustup}"' in text
-    assert "DOTFILES_MMDC_PUPPETEER_CONFIG" in text
-    assert "nvim --headless --clean +qa" in text
+    assert "DOTFILES_SOURCE_DIR" in common and "DOTFILES_REPO_URL" in common
+    assert '"$(uname -m)" != "x86_64"' in platform
+    if installer == "scripts/bootstrap/ubuntu-wsl.sh":
+        assert 'dpkg --compare-versions "$VERSION_ID" ge 24.04' in platform
+    assert "DOTFILES_BACKUP_EXISTING" in common
+    assert "backup_managed_targets" in common
+    assert 'chezmoi apply -v --force --no-tty --no-pager --color=false' in common
+    assert 'RUSTUP_DIST_SERVER="${RUSTUP_DIST_SERVER:-https://mirrors.ustc.edu.cn/rust-static}"' in common
+    assert 'RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT:-https://mirrors.ustc.edu.cn/rust-static/rustup}"' in common
+    assert "DOTFILES_MMDC_PUPPETEER_CONFIG" in common
+    assert "nvim --headless --clean +qa" in common
     if installer == "scripts/bootstrap/arch.sh":
-        assert 'git clone --depth 1 https://aur.archlinux.org/yay.git "$yay_dir/yay"' in text
-    assert text.index("\tsetup_mise\n") < text.index("\tsetup_uv_python\n") < text.index("\tsetup_neovim_providers\n")
-    runtime_dirs = text[text.index("setup_runtime_dirs() {"):text.index("setup_mise() {")]
+        assert 'git clone --depth 1 https://aur.archlinux.org/yay.git "$yay_dir/yay"' in platform
+    assert platform.index("\tsetup_mise\n") < platform.index("\tsetup_uv_python\n") < platform.index("\tsetup_neovim_providers\n")
+
+    runtime_dirs = function(common, "setup_runtime_dirs")
     for name in ("gdb", "postgresql", "zsh", "mycli", "pgcli", "iredis", "less"):
         assert f'"$state_dir/{name}"' in runtime_dirs, f"{installer} missing state dir: {name}"
     assert 'chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less}' in runtime_dirs
 
-    mise_region = text[text.index("setup_mise() {"):text.index("setup_uv_python() {")]
+    mise_region = function(common, "setup_mise")
     assert 'MISE_JOBS=1' in mise_region and 'MISE_HTTP_DOWNLOAD_TIMEOUT=10m' in mise_region
     assert 'timeout --signal=TERM --kill-after=30s 20m mise install --locked --yes --jobs 1' in mise_region
-    uv_region = text[text.index("setup_uv_python() {"):text.index("install_rustup() {")]
+    uv_region = function(common, "setup_uv_python")
     assert 'uv python install "$python_request"' in uv_region
     assert 'uv python find "$python_request" --managed-python' in uv_region
     assert 'ln -sfn "$managed_python" "$HOME/.local/bin/python"' in uv_region
     assert 'ln -sfn "$managed_python" "$HOME/.local/bin/python3"' in uv_region
     assert 'mise uninstall --all --yes python' in uv_region
-    provider_region = text[text.index("setup_neovim_providers() {"):text.index("install_oh_my_zsh() {")]
+    provider_region = function(common, "setup_neovim_providers")
     assert 'uv python find "$python_request" --managed-python' in provider_region
     assert 'uv venv --python "$managed_python"' in provider_region
-    ownership_region = text[text.index("verify_runtime_ownership() {"):text.index("post_install_check() {")]
+    ownership_region = function(common, "verify_runtime_ownership")
     assert 'mise config get tools.python' in ownership_region
     assert 'mise ls --installed python' in ownership_region
     assert 'uv python find cpython --managed-python' in ownership_region
@@ -133,11 +158,11 @@ for installer in ("scripts/bootstrap/arch.sh", "scripts/bootstrap/ubuntu-wsl.sh"
     assert 'expected="/usr/bin/$tool"' in ownership_region
     assert '"psql-owner"' in ownership_region
     assert 'postgres mysqld mariadbd redis-server redis-sentinel' in ownership_region
-    post_check = text[text.index("post_install_check() {"):]
+    post_check = function(common, "post_install_check")
     assert 'resolved=$(type -P "$tool"' in post_check
     assert 'resolved=$(command -v "$tool"' not in post_check
 
-    package_region = text[text.index("install_packages() {"):text.index("setup_runtime_dirs() {")]
+    package_region = function(platform, "install_packages")
     package_tokens = {
         line.strip()
         for line in package_region.splitlines()
@@ -219,22 +244,26 @@ for path in [
     for line in path.read_text().splitlines():
         assert not line.lstrip().startswith('. /etc/os-release'), f"{path} sources /etc/os-release"
 
+yazi = pathlib.Path('dot_config/yazi/yazi.toml').read_text()
+assert 'id    = "git"' not in yazi, 'Yazi >26.1.22 must not use fetcher id'
+assert yazi.count('group = "git"') == 2, 'both Git fetchers must share group=git'
+
 treesitter = pathlib.Path('dot_config/nvim/lua/exact_plugins/treesitter.lua').read_text()
 assert '"norg"' not in treesitter, "unsupported norg parser is still configured"
 PY
 for f in dot_config/eza/theme.yml dot_config/conda/dot_condarc_*; do yq eval '.' "$f" >/dev/null; done
 mise config explain --file dot_config/mise/config.toml >/dev/null
 
-echo '[1b] bootstrap interaction and pager isolation'
+echo '[2] bootstrap interaction and pager isolation'
 python3 scripts/check/bootstrap.py
 
-echo '[2] render and apply to temporary homes'
+echo '[3] render and apply to temporary homes'
 "${ubuntu[@]}" apply --no-pager --color=false
 "${arch[@]}" apply --no-pager --color=false
 "${empty_identity[@]}" execute-template <dot_config/git/config.tmpl >"$tmp/git-empty-identity.conf"
-! grep -qx '\[user\]' "$tmp/git-empty-identity.conf"
-! git config --file "$tmp/git-empty-identity.conf" --get user.name >/dev/null
-! git config --file "$tmp/git-empty-identity.conf" --get user.email >/dev/null
+assert_not 'empty Git identity must omit [user]' grep -qx '\[user\]' "$tmp/git-empty-identity.conf"
+assert_not 'empty Git identity must omit user.name' git config --file "$tmp/git-empty-identity.conf" --get user.name >/dev/null
+assert_not 'empty Git identity must omit user.email' git config --file "$tmp/git-empty-identity.conf" --get user.email >/dev/null
 git config --file "$tmp/git-empty-identity.conf" --get core.pager >/dev/null
 u="$tmp/home"
 a="$tmp/home-arch"
@@ -267,7 +296,7 @@ PYLOCK
     zsh -n "$dest/.config/zsh/alias.zsh"
     test "$(git config --file "$dest/.config/git/config" --get user.name)" = 'A # B "quoted" \ path'
     test "$(git config --file "$dest/.config/git/config" --get user.email)" = test@example.invalid
-    ! git config --file "$dest/.config/git/config" --get core.editor >/dev/null
+    assert_not 'Git config must defer editor to environment' git config --file "$dest/.config/git/config" --get core.editor >/dev/null
     test "$(git config --file "$dest/.config/git/config" --get core.pager)" = 'diff-so-fancy | less --tabs=4 -RFX'
     test "$(git config --file "$dest/.config/git/config" --get interactive.diffFilter)" = 'diff-so-fancy --patch'
     test "$(git config --file "$dest/.config/git/config" --get gpg.program)" = /usr/bin/gpg
@@ -288,13 +317,13 @@ PYLOCK
     grep -qx 'history_file = ~/.local/state/pgcli/history' "$dest/.config/pgcli/config"
     grep -qx 'log_file = ~/.local/state/pgcli/log' "$dest/.config/pgcli/config"
     grep -qx 'history_location = ~/.local/state/iredis/history' "$dest/.config/iredis/iredisrc"
-    ! grep -Eq '^log_location[[:space:]]*=' "$dest/.config/iredis/iredisrc"
-    ! grep -Eq '^(smart_completion|timing|enable_pager)[[:space:]]*=' "$dest/.config/mycli/myclirc"
-    ! grep -Eq '^(smart_completion|timing|enable_pager)[[:space:]]*=' "$dest/.config/pgcli/config"
+    assert_not 'iredis log_location must stay unset' grep -Eq '^log_location[[:space:]]*=' "$dest/.config/iredis/iredisrc"
+    assert_not 'mycli should use defaults for smart/timing/pager' grep -Eq '^(smart_completion|timing|enable_pager)[[:space:]]*=' "$dest/.config/mycli/myclirc"
+    assert_not 'pgcli should use defaults for smart/timing/pager' grep -Eq '^(smart_completion|timing|enable_pager)[[:space:]]*=' "$dest/.config/pgcli/config"
     grep -qx 'theme = 22' "$dest/.config/pspg/pspgconf"
     grep -qx 'no_mouse = true' "$dest/.config/pspg/pspgconf"
-    ! grep -Eq '^(show_scrollbar|last_row_search|progressive_load_mode|border_type)[[:space:]]*=' "$dest/.config/pspg/pspgconf"
-    ! grep -Eq '^pager[[:space:]]*=' "$dest/.config/iredis/iredisrc"
+    assert_not 'pspg should not pin redundant defaults' grep -Eq '^(show_scrollbar|last_row_search|progressive_load_mode|border_type)[[:space:]]*=' "$dest/.config/pspg/pspgconf"
+    assert_not 'iredis pager must stay unset' grep -Eq '^pager[[:space:]]*=' "$dest/.config/iredis/iredisrc"
     test "$(stat -c %a "$dest/.config/gh/config.yml")" = 600
     test "$(yq eval '.aliases.co' "$dest/.config/gh/config.yml")" = 'pr checkout'
     test ! -e "$dest/.config/gh/hosts.yml"
@@ -311,11 +340,11 @@ grep -q 'wallpapers/lock.jpg' "$a/.config/hypr/hyprlock.conf"
 grep -q 'wallpapers/wallpaper.png' "$a/.config/hypr/hyprland.lua"
 grep -Fq 'hl.env("XMODIFIERS", "@im=fcitx")' "$a/.config/hypr/hyprland.lua"
 grep -Fq 'hl.env("QT_IM_MODULE", "fcitx")' "$a/.config/hypr/hyprland.lua"
-! grep -Fq 'ELECTRON_OZONE_PLATFORM_HINT' "$a/.config/hypr/hyprland.lua"
-! grep -Fq 'hl.env("OZONE_PLATFORM"' "$a/.config/hypr/hyprland.lua"
+assert_not 'Hyprland config must not force legacy Electron ozone hint' grep -Fq 'ELECTRON_OZONE_PLATFORM_HINT' "$a/.config/hypr/hyprland.lua"
+assert_not 'Hyprland config must not force OZONE_PLATFORM' grep -Fq 'hl.env("OZONE_PLATFORM"' "$a/.config/hypr/hyprland.lua"
 grep -qx -- '--enable-wayland-ime' "$a/.config/chrome-flags.conf"
-! grep -q -- '--ozone-platform=wayland' "$a/.config/chrome-flags.conf"
-! grep -q '^[[:space:]]*#' "$a/.config/chrome-flags.conf"
+assert_not 'Chrome flags must not force ozone platform' grep -q -- '--ozone-platform=wayland' "$a/.config/chrome-flags.conf"
+assert_not 'Chrome flags file must contain flags only' grep -q '^[[:space:]]*#' "$a/.config/chrome-flags.conf"
 "${ubuntu[@]}" apply --no-pager --color=false
 "${arch[@]}" apply --no-pager --color=false
 "${ubuntu[@]}" verify --no-pager --color=false
@@ -331,13 +360,13 @@ assert data['name'] == 'A # B "quoted" \\ path'
 assert config['diff']['pager'] == 'diff-so-fancy | less --tabs=4 -RFX'
 with open(sys.argv[2], 'rb') as f: tomllib.load(f)
 PY
-STARSHIP_CONFIG="$u/.config/starship/starship.toml" all_proxy=socks5h://127.0.0.1:7890 starship prompt --right | grep -q 'socks5h://127.0.0.1:7890'
+grep -q 'socks5h://127.0.0.1:7890' < <(STARSHIP_CONFIG="$u/.config/starship/starship.toml" all_proxy=socks5h://127.0.0.1:7890 starship prompt --right)
 ssh_effective=$(ssh -G -F "$a/.ssh/config" example.invalid 2>/dev/null)
 grep -q '^serveraliveinterval 60$' <<<"$ssh_effective"
 grep -q '^serveralivecountmax 3$' <<<"$ssh_effective"
 grep -q '^controlmaster auto$' <<<"$ssh_effective"
 
-echo '[3] database pager behavior'
+echo '[4] database pager behavior'
 mkdir -p "$u/.local/state/"{mycli,pgcli,iredis}
 mycli_python=$(head -1 "$(command -v mycli)" | sed 's/^#!//')
 HOME="$u" PAGER=less LESS=-R "$mycli_python" - "$u/.config/mycli/myclirc" <<'PY'
@@ -461,7 +490,7 @@ assert os.environ["PAGER"] == "less"
 assert os.environ["LESS"] == "-R"
 PY
 
-echo '[4] GPU counters and fallback'
+echo '[5] GPU counters and fallback'
 cat >"$tmp/bin/nvidia-smi" <<'SH'
 #!/bin/sh
 printf '%s\n' "$GPU_MOCK"
@@ -486,7 +515,7 @@ printf '0x8086\n' >"$tmp/drm/card1/device/vendor"
 printf '42\n' >"$tmp/drm/card1/device/gpu_busy_percent"
 test "$(PATH="$tmp/bin:$PATH" GPU_MOCK=N/A "$gpu")" = '42%'
 
-echo '[5] Zsh PATH, history, aliases, proxy and Git workflow'
+echo '[6] Zsh PATH, history, aliases, proxy and Git workflow'
 zsh -f -c '
   source "$1"
   [[ "$LESSHISTFILE" == "$XDG_STATE_HOME/less/history" ]] || exit 1
@@ -501,6 +530,8 @@ zsh -f -c '
   if [[ -d /home/linuxbrew/.linuxbrew ]]; then
     [[ "$(whence -p clang)" == /home/linuxbrew/.linuxbrew/opt/llvm/bin/clang ]] || exit 1
     [[ "$(whence -p psql)" == /home/linuxbrew/.linuxbrew/opt/libpq/bin/psql ]] || exit 1
+    [[ "$(whence -p yazi)" == /home/linuxbrew/.linuxbrew/opt/yazi/bin/yazi ]] || exit 1
+    [[ "$(whence -p ya)" == /home/linuxbrew/.linuxbrew/opt/yazi/bin/ya ]] || exit 1
   else
     [[ -n "$(whence -p clang)" ]] || exit 1
   fi
@@ -546,7 +577,7 @@ env -u NAME -u VERSION -u ID -u ID_LIKE -u PRETTY_NAME -u VERSION_ID \
         [[ "$HISTSIZE" == 10000 && "$SAVEHIST" == 10000 ]] || exit 1
         [[ -o HIST_IGNORE_DUPS && -o HIST_IGNORE_ALL_DUPS && -o HIST_REDUCE_BLANKS && -o SHARE_HISTORY ]] || exit 1
         [[ -z "${NAME+x}${VERSION+x}${ID+x}${ID_LIKE+x}${PRETTY_NAME+x}${VERSION_ID+x}" ]] || exit 1
-        ! export -p | grep -Eq " (HISTFILE|HISTSIZE|SAVEHIST)="
+        if export -p | grep -Eq " (HISTFILE|HISTSIZE|SAVEHIST)="; then exit 1; fi
         print -s -- xdg-history-probe
         fc -W "$HISTFILE"
         grep -q xdg-history-probe "$HISTFILE"
@@ -590,10 +621,38 @@ PATH="$tmp/bin:$PATH" zsh -f -c '
     [[ "$(alias ur)" == "ur='\''uv run'\''" ]] || exit 1
     alias -s tar >/dev/null
     alias -s tgz >/dev/null
-    ! alias -s tar.gz >/dev/null 2>&1
+    if alias -s tar.gz >/dev/null 2>&1; then exit 1; fi
     out=$(mrun "disp(1); exit") || exit 1
     [[ "$out" == *"<-r>"* && "$out" == *"<disp(1); exit>"* ]] || exit 1
-    ! mrun one two >/dev/null 2>&1
+    if mrun one two >/dev/null 2>&1; then exit 1; fi
+' _ "$u/.config/zsh/alias.zsh"
+
+# Verify AGY argument forwarding without running the real agent or Bubblewrap.
+mkdir -p "$tmp/agy-home"
+cat >"$tmp/bin/agy" <<'SH'
+#!/bin/sh
+printf '<%s>\n' "$@"
+SH
+cat >"$tmp/bin/bwrap" <<'SH'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -- ]; then
+        shift
+        exec "$@"
+    fi
+    shift
+done
+exit 1
+SH
+chmod +x "$tmp/bin/"{agy,bwrap}
+HOME="$tmp/agy-home" PATH="$tmp/bin:$PATH" zsh -f -c '
+    source "$1"
+    expected=$(printf "<%s>\n" --dangerously-skip-permissions --continue "two words")
+    for name in agy agy1 agy2; do
+        out=$("$name" --continue "two words") || exit 1
+        [[ "$out" == "$expected" ]] || exit 1
+    done
+    [[ -d "$HOME/.agy-profiles/account1/.gemini" && -d "$HOME/.agy-profiles/account2/.gemini" ]]
 ' _ "$u/.config/zsh/alias.zsh"
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -639,7 +698,7 @@ setsid --wait zsh -f -c '
     [[ "$(whence -w gnuke)" == "gnuke: function" ]] || exit 1
 ' _ "$u/.config/zsh/alias.zsh" "$tmp/repo" "$tmp/producer"
 
-echo '[6] Neovim, GDB and tmux configuration'
+echo '[7] Neovim, GDB and tmux configuration'
 cat >"$tmp/nvim-check.lua" <<'LUA'
 dofile(vim.env.DOTFILES_AUTOCMDS)
 vim.api.nvim_exec_autocmds("BufEnter", {})
@@ -669,6 +728,8 @@ grep -q 'The size of the command history is 12345.' <<<"$gdb_output"
 # Skip plugin bootstrap; verify all native tmux settings using a private socket.
 sed '/run.*plugins\/tpm\/tpm/d' dot_config/tmux/tmux.conf >"$tmp/tmux.conf"
 tmux -S "$tmp/tmux.sock" -f "$tmp/tmux.conf" new-session -d
-test "$(tmux -S "$tmp/tmux.sock" show-option -gv prefix)" = C-b
+test "$(tmux -S "$tmp/tmux.sock" show-option -gv prefix)" = C-Space
+grep -Eq "C-Space[[:space:]]+send-prefix$" < <(tmux -S "$tmp/tmux.sock" list-keys -T prefix)
+assert_not "Ctrl+B must not send the tmux prefix" grep -Eq "C-b[[:space:]]+send-prefix$" < <(tmux -S "$tmp/tmux.sock" list-keys -T prefix)
 tmux -S "$tmp/tmux.sock" kill-server
 echo 'All dotfiles regression checks passed.'

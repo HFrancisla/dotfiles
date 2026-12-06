@@ -3,7 +3,6 @@
 
 import errno
 import os
-from pathlib import Path
 import pty
 import select
 import signal
@@ -11,10 +10,12 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP = ROOT / "scripts/bootstrap"
 INSTALLERS = ("arch.sh", "ubuntu-wsl.sh")
+COMMON = (BOOTSTRAP / "common.sh").read_text()
 
 
 def run_pty(args, env, responses=()):
@@ -86,7 +87,9 @@ def isolated_env(home):
 
 
 def check_installer(name, home):
-    text = (BOOTSTRAP / name).read_text()
+    platform_text = (BOOTSTRAP / name).read_text()
+    text = COMMON + "\n" + platform_text
+    platform = "arch" if name == "arch.sh" else "ubuntu"
     home.mkdir()
     env = isolated_env(home)
     source = home / "workspace/personal/dotfiles"
@@ -159,7 +162,7 @@ def check_installer(name, home):
 
     # Use the actual entrypoint guard with a harmless main; the piped script
     # must not supply stdin to child commands.
-    entry = text[text.index("# raw URL 管道执行时，子命令"):]
+    entry = platform_text[platform_text.index("# raw URL 管道执行时，子命令"):]
     pipe_script = home / "pipe.sh"
     pipe_script.write_text(
         'set -eu\nerror() { printf "%s\\n" "$*" >&2; }\n'
@@ -172,14 +175,36 @@ def check_installer(name, home):
     )
     assert rc == 0 and "unexpected stdin" not in out, out
     no_tty = subprocess.run(
-        ["bash", str(pipe_script)], env=env, stdin=subprocess.DEVNULL,
+        ["bash", str(pipe_script)], check=False, env=env, stdin=subprocess.DEVNULL,
         capture_output=True, text=True, start_new_session=True, timeout=5,
     )
     assert no_tty.returncode != 0 and "TTY" in no_tty.stderr, no_tty
 
+    # A piped/raw platform script has no sibling common.sh. Verify that its
+    # loader downloads, sources, and then removes the temporary shared file.
+    loader = home / "loader.sh"
+    loader.write_text(
+        'set -Eeuo pipefail\nerror() { printf "%s\\n" "$*" >&2; }\n'
+        'curl() { test "$1" = -fsSL && test "$2" = "$DOTFILES_BOOTSTRAP_COMMON_URL" '
+        '&& test "$3" = -o && cp "$COMMON_SOURCE" "$4"; }\n'
+        + function(platform_text, "load_bootstrap_common")
+        + 'load_bootstrap_common\ndeclare -F prepare_sudo >/dev/null\n'
+    )
+    result = subprocess.run(
+        ["bash", str(loader)],
+        check=False, env={
+            **env,
+            "COMMON_SOURCE": str(BOOTSTRAP / "common.sh"),
+            "DOTFILES_BOOTSTRAP_COMMON_URL": "https://example.invalid/common.sh",
+        },
+        cwd=home,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result
+
     # A failed downloader must never run partial script content or report success.
     functions = (
-        'set -Eeuo pipefail\nstep() { :; }\ninfo() { :; }\n'
+        f'set -Eeuo pipefail\nDOTFILES_PLATFORM={platform}\nstep() {{ :; }}\ninfo() {{ :; }}\n'
         'success() { :; }\nerror() { printf "%s\\n" "$*" >&2; }\n'
     )
     downloader = (
@@ -189,7 +214,7 @@ def check_installer(name, home):
         + function(text, "install_oh_my_zsh")
         + 'install_oh_my_zsh\n'
     )
-    result = subprocess.run(["bash", "-c", downloader], env=env, cwd=home, capture_output=True)
+    result = subprocess.run(["bash", "-c", downloader], check=False, env=env, cwd=home, capture_output=True)
     assert result.returncode == 22, result
     assert not (home / "partial-executed").exists() and not (home / "plugins-called").exists()
 
@@ -227,10 +252,10 @@ mise() {
         + function(text, "setup_mise")
         + 'setup_mise\ntest "$MISE_PROBE" = ready\n'
     )
-    result = subprocess.run(["bash", "-c", mise_mock], env=env, cwd=home, capture_output=True)
+    result = subprocess.run(["bash", "-c", mise_mock], check=False, env=env, cwd=home, capture_output=True)
     assert result.returncode == 0, result
     result = subprocess.run(
-        ["bash", "-c", mise_mock], env={**env, "MISE_ENV_FAIL": "1"}, cwd=home, capture_output=True
+        ["bash", "-c", mise_mock], check=False, env={**env, "MISE_ENV_FAIL": "1"}, cwd=home, capture_output=True
     )
     assert result.returncode == 23, result
 
@@ -263,10 +288,10 @@ mise() {
         + function(text, "setup_uv_python")
         + 'setup_uv_python\ntest "$(readlink -f "$HOME/.local/bin/python")" = "$(readlink -f "$HOME/.local/bin/python3")"\n'
     )
-    result = subprocess.run(["bash", "-c", uv_mock], env=env, cwd=home, capture_output=True)
+    result = subprocess.run(["bash", "-c", uv_mock], check=False, env=env, cwd=home, capture_output=True)
     assert result.returncode == 0, result
     (uv_config / ".python-version").unlink()
-    result = subprocess.run(["bash", "-c", uv_mock], env=env, cwd=home, capture_output=True)
+    result = subprocess.run(["bash", "-c", uv_mock], check=False, env=env, cwd=home, capture_output=True)
     assert result.returncode != 0, result
     (uv_config / ".python-version").write_text("cpython\n")
 
@@ -391,7 +416,7 @@ def check_homebrew_policy(home):
     )
 
     # Fully installed systems must not pay the network cost of brew update.
-    result = subprocess.run(["bash", "-c", script], env=env, cwd=home, capture_output=True)
+    result = subprocess.run(["bash", "-c", script], check=False, env=env, cwd=home, capture_output=True)
     assert result.returncode == 0, result
     assert not (home / "update-count").exists(), result
     assert not (home / "installed").exists(), result
@@ -399,7 +424,7 @@ def check_homebrew_policy(home):
     # Missing packages trigger update, retry transient update failures, then install.
     result = subprocess.run(
         ["bash", "-c", script],
-        env={**env, "MISSING": "1", "FAIL_UPDATES": "1"},
+        check=False, env={**env, "MISSING": "1", "FAIL_UPDATES": "1"},
         cwd=home,
         capture_output=True,
     )
@@ -411,7 +436,7 @@ def check_homebrew_policy(home):
     (home / "installed").unlink()
     result = subprocess.run(
         ["bash", "-c", script],
-        env={**env, "MISSING": "1", "HOMEBREW_DOWNLOAD_CONCURRENCY": "3"},
+        check=False, env={**env, "MISSING": "1", "HOMEBREW_DOWNLOAD_CONCURRENCY": "3"},
         cwd=home,
         capture_output=True,
     )
@@ -424,7 +449,7 @@ def check_shell_switch(home):
     """Verify shell switching is automatic, sudo-n only, and idempotent."""
     home.mkdir()
     for installer in INSTALLERS:
-        text = (BOOTSTRAP / installer).read_text()
+        text = COMMON + "\n" + (BOOTSTRAP / installer).read_text()
         state = home / f"{installer}.shell"
         state.write_text("/bin/bash\n")
         marker = home / f"{installer}.sudo-called"
@@ -451,12 +476,12 @@ def check_shell_switch(home):
             "SHELL_STATE": str(state),
             "SUDO_MARKER": str(marker),
         }
-        result = subprocess.run(["bash", "-c", script], env=env, cwd=home, capture_output=True)
+        result = subprocess.run(["bash", "-c", script], check=False, env=env, cwd=home, capture_output=True)
         assert result.returncode == 0 and state.read_text().strip() == "/usr/bin/zsh", result
         assert marker.exists(), f"{installer}: sudo chsh was not called"
         marker.unlink()
 
-        result = subprocess.run(["bash", "-c", script], env=env, cwd=home, capture_output=True)
+        result = subprocess.run(["bash", "-c", script], check=False, env=env, cwd=home, capture_output=True)
         assert result.returncode == 0 and not marker.exists(), result
     print("Ubuntu/Arch automatic default-shell switching and idempotence checks passed")
 
@@ -484,7 +509,7 @@ def check_mermaid_policy(home):
     )
     mmdc.chmod(0o755)
 
-    text = (BOOTSTRAP / "ubuntu-wsl.sh").read_text()
+    text = COMMON + "\n" + (BOOTSTRAP / "ubuntu-wsl.sh").read_text()
     functions = (
         'set -Eeuo pipefail\nMERMAID_VERIFY_ERROR=""\n'
         + function(text, "verify_mermaid_cli")
@@ -498,7 +523,7 @@ def check_mermaid_policy(home):
 
     result = subprocess.run(
         ["bash", "-c", functions + 'if verify_mermaid_cli; then exit 91; fi\nmermaid_sandbox_unavailable\n'],
-        env={**env, "MMDC_SANDBOX_FAIL": "1"},
+        check=False, env={**env, "MMDC_SANDBOX_FAIL": "1"},
         cwd=home,
         capture_output=True,
     )
@@ -506,7 +531,7 @@ def check_mermaid_policy(home):
 
     result = subprocess.run(
         ["bash", "-c", functions + 'MERMAID_VERIFY_ERROR="Error: Could not find chrome-headless-shell (ver. 1)"\nmermaid_browser_missing\n'],
-        env=env,
+        check=False, env=env,
         cwd=home,
         capture_output=True,
     )
@@ -536,7 +561,7 @@ def check_mermaid_policy(home):
     )
     result = subprocess.run(
         ["bash", "-c", browser_install],
-        env={**env, "MERMAID_ROOT": str(mermaid_root)},
+        check=False, env={**env, "MERMAID_ROOT": str(mermaid_root)},
         cwd=home,
         capture_output=True,
     )
@@ -549,7 +574,7 @@ def check_mermaid_policy(home):
     config.write_text('{"args":["--no-sandbox"]}\n')
     result = subprocess.run(
         ["bash", "-c", functions + 'verify_mermaid_cli\n'],
-        env={**env, "DOTFILES_MMDC_PUPPETEER_CONFIG": str(config)},
+        check=False, env={**env, "DOTFILES_MMDC_PUPPETEER_CONFIG": str(config)},
         cwd=home,
         capture_output=True,
     )
@@ -563,7 +588,7 @@ def check_identity_and_source_policy(home):
     """Verify Git identity is user-owned and local forks become the chezmoi source."""
     home.mkdir()
     for installer in INSTALLERS:
-        text = (BOOTSTRAP / installer).read_text()
+        text = COMMON + "\n" + (BOOTSTRAP / installer).read_text()
         identity = function(text, "resolve_git_identity")
         assert "git -C" not in identity and "git log" not in identity, installer
 
@@ -578,7 +603,7 @@ def check_identity_and_source_policy(home):
 
         result = subprocess.run(
             ["bash", "-c", common],
-            env={**env, "DOTFILES_GIT_NAME": "Env User", "DOTFILES_GIT_EMAIL": "env@example.invalid"},
+            check=False, env={**env, "DOTFILES_GIT_NAME": "Env User", "DOTFILES_GIT_EMAIL": "env@example.invalid"},
             cwd=home,
             capture_output=True,
             text=True,
@@ -593,7 +618,7 @@ def check_identity_and_source_policy(home):
         )
         result = subprocess.run(
             ["bash", "-c", common],
-            env={**env, "GIT_CONFIG_GLOBAL": str(git_config)},
+            check=False, env={**env, "GIT_CONFIG_GLOBAL": str(git_config)},
             cwd=home,
             capture_output=True,
             text=True,
@@ -602,7 +627,7 @@ def check_identity_and_source_policy(home):
 
         result = subprocess.run(
             ["bash", "-c", common],
-            env={**env, "DOTFILES_GIT_NAME": "Only Name"},
+            check=False, env={**env, "DOTFILES_GIT_NAME": "Only Name"},
             cwd=home,
             capture_output=True,
             text=True,
@@ -623,7 +648,7 @@ def check_identity_and_source_policy(home):
         )
         result = subprocess.run(
             ["bash", str(probe)],
-            env=env,
+            check=False, env=env,
             cwd=home,
             capture_output=True,
             text=True,
@@ -634,7 +659,7 @@ def check_identity_and_source_policy(home):
         custom_source = home / f"{installer}.custom-source"
         result = subprocess.run(
             ["bash", str(probe)],
-            env={
+            check=False, env={
                 **env,
                 "DOTFILES_SOURCE_DIR": str(custom_source),
                 "DOTFILES_REPO_URL": "https://example.invalid/fork/dotfiles.git",
@@ -662,7 +687,7 @@ def check_desktop_local(home):
         + text[start:end]
         + 'test -z "${GENERATED_DIR:-}"\n'
     )
-    result = subprocess.run(["bash", "-c", script, "_", str(local)], cwd=home, capture_output=True)
+    result = subprocess.run(["bash", "-c", script, "_", str(local)], check=False, cwd=home, capture_output=True)
     assert result.returncode == 0 and local.read_text() == original, result
     print("arch-desktop.sh: existing local.lua is preserved")
 

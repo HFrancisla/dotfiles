@@ -15,13 +15,13 @@ hash = "da4534745930e827a44d4585bbd965eb"
 
 [[plugin.deps]]
 use = "yazi-rs/plugins:git"
-rev = "f703392"
+rev = "97fc4fe"
 hash = "347cc6b190eb0c2fd60513cc7ae37412"
 
 [[plugin.deps]]
 use = "yazi-rs/plugins:full-border"
-rev = "f703392"
-hash = "f281261ff04ad7ec867c3f802a50835f"
+rev = "97fc4fe"
+hash = "17ebde15c4349f90aedbc45984b98db2"
 
 [[plugin.deps]]
 use = "KKV9/compress"

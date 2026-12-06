@@ -121,7 +121,7 @@ sysup() {
     sudo apt update &&
         sudo apt upgrade -y &&
         brew update &&
-        brew upgrade &&
+        brew upgrade -y &&
         mise upgrade --global -y &&
         uv tool upgrade --all &&
         rustup update
@@ -351,12 +351,12 @@ gpall() {
 }
 
 # AGY
-# 默认保留工具审批；如有需要由调用者显式传入 --dangerously-skip-permissions。
+# 默认自动批准工具权限。
 # Profile 只隔离配置和凭据，不限制文件访问。
 unalias agy agy1 agy2 2>/dev/null || true
 
 agy() {
-    command agy "$@"
+    command agy --dangerously-skip-permissions "$@"
 }
 
 _agy_profile() {
@@ -384,7 +384,7 @@ _agy_profile() {
             --bind "$profile_dir" "$HOME/.gemini" \
             --unsetenv DBUS_SESSION_BUS_ADDRESS \
             --chdir "$PWD" \
-            -- "$agy_bin" "$@"
+            -- "$agy_bin" --dangerously-skip-permissions "$@"
     )
 }
 
