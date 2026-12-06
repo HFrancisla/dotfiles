@@ -8,8 +8,24 @@ Personal Linux dotfiles managed with [chezmoi](https://www.chezmoi.io/) for Arch
 - Editor: Neovim (LazyVim)
 - Terminal tools: tmux, Yazi, fzf, zoxide, eza, bat, fd, ripgrep
 - Development: Git, GitHub CLI, mise, GDB
-- Database clients: psql, pgcli, mycli, iredis, pspg
+- Database clients: psql, pgcli, mycli, iredis, pspg (database servers run in containers)
 - Arch desktop: Hyprland, Waybar, Anyrun, Kanata
+
+## Toolchain ownership
+
+The dotfiles keep one active owner per development runtime while allowing package-manager dependencies to coexist:
+
+- `mise`: Node.js, pnpm, Go, Java, Lua, tree-sitter CLI, uv, and managed CLI tools.
+- `uv`: development CPython installations, the latest-stable global Python, project-pinned runtimes/virtual environments, and Python tools.
+- `rustup`: Rust toolchains and components.
+- Ubuntu/Arch packages: system libraries and foundational Git/GnuPG/GCC/binutils integration. The system Python is never replaced.
+- Homebrew on Ubuntu/WSL: general CLI applications and LLVM. Homebrew-provided Python, Java, GnuPG, Git, binutils, or libraries may remain as application dependencies but do not own the selected foundational/development runtime.
+
+`~/.local/bin` is kept ahead of Homebrew so uv's default `python`/`python3` entry points are selected. The global request is `cpython`, so bootstrap moves those two entry points to uv's latest stable CPython release; a project-local `.python-version` or project environment still overrides that global default for the project. Python package operations use `uv add`, `uv sync`, `uv pip`, and `uv tool` directly; the dotfiles do not provide global `pip`/`pip3` compatibility commands. An inherited `VIRTUAL_ENV` is placed ahead of every global toolchain so child Zsh processes preserve the active project environment. System Git/GnuPG/GCC/binutils are placed ahead of Homebrew’s general `bin`, while Homebrew LLVM remains explicit; this prevents GCC from silently linking with Homebrew binutils and keeps GnuPG on the system keybox implementation.
+
+On Ubuntu/WSL, `sysup` updates APT, Homebrew, mise-managed tools, uv-managed CLI tools, and Rustup in sequence. Python runtime installation/default selection remains a bootstrap responsibility rather than part of routine system updates.
+
+Database servers are intentionally not installed on the host. PostgreSQL/MySQL/Redis services are expected to run in Docker or another isolated runtime. On Ubuntu/WSL, Homebrew `libpq` owns the native PostgreSQL client tools (`psql`, `pg_dump`, `pg_restore`, `pg_isready`); on Arch, `postgresql-libs` provides the same client-side role. `pgcli`, `mycli`, and `iredis` are the interactive human-facing clients. No host MySQL server or native `mysql` CLI is required by the dotfiles; version-sensitive administrative commands can be run inside the matching database container.
 
 ## Installation
 

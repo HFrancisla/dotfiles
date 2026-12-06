@@ -4,6 +4,9 @@
     email = {{ .email | quote }}
 
 {{- end }}
+[gpg]
+    program = /usr/bin/gpg
+
 [core]
     excludesfile = ~/.config/git/ignore
 

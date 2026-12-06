@@ -266,10 +266,9 @@ setup_runtime_dirs() {
 		"$state_dir/pgcli" \
 		"$state_dir/iredis" \
 		"$state_dir/less" \
-		"$state_dir/mysql" \
 		"$state_dir/redis-cli" \
 		"$HOME/.ssh"
-	chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,mysql,redis-cli}
+	chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,redis-cli}
 	chmod 700 "$HOME/.ssh"
 
 	success "运行时目录已就绪"
@@ -431,6 +430,58 @@ setup_mise() {
 	success "mise 工具环境初始化完成"
 }
 
+setup_uv_python() {
+	step "初始化 uv Python 运行时"
+
+	if ! command -v uv &>/dev/null; then
+		error "uv 未安装，无法初始化 Python 运行时"
+		return 1
+	fi
+
+	local pin_file="${XDG_CONFIG_HOME:-$HOME/.config}/uv/.python-version"
+	local python_request managed_python cmd actual
+	if [[ ! -r "$pin_file" ]] || ! IFS= read -r python_request <"$pin_file" || [[ -z "$python_request" ]]; then
+		error "uv 全局 Python 版本文件缺失或为空: $pin_file"
+		return 1
+	fi
+	if [[ "$python_request" == *[[:space:]]* ]]; then
+		error "uv Python 版本请求不能包含空白字符: $python_request"
+		return 1
+	fi
+
+	info "使用 uv 安装默认 Python: $python_request"
+	if ! uv python install "$python_request"; then
+		error "uv Python 安装失败: $python_request"
+		return 1
+	fi
+
+	managed_python=$(uv python find "$python_request" --managed-python) || {
+		error "uv 无法解析受管 Python: $python_request"
+		return 1
+	}
+	mkdir -p "$HOME/.local/bin"
+	ln -sfn "$managed_python" "$HOME/.local/bin/python"
+	ln -sfn "$managed_python" "$HOME/.local/bin/python3"
+	export PATH="$HOME/.local/bin:$PATH"
+
+	# Python 解释器只由 uv 主动管理；清理旧 dotfiles 留下的 mise Python 安装和 shim。
+	if mise ls --installed python 2>/dev/null | grep -q '^python[[:space:]]'; then
+		info "移除 mise 遗留 Python 安装..."
+		mise uninstall --all --yes python
+		mise reshim
+	fi
+
+	for cmd in python python3; do
+		actual=$(type -P "$cmd" 2>/dev/null) || actual=""
+		if [[ -z "$actual" || "$(readlink -f "$actual")" != "$(readlink -f "$managed_python")" ]]; then
+			error "$cmd 未解析到 uv 受管 Python: ${actual:-<missing>}"
+			return 1
+		fi
+	done
+
+	success "uv Python 运行时已就绪 ($python_request)"
+}
+
 install_rustup() {
 	step "安装 Rustup (Rust 官方工具链)"
 
@@ -470,20 +521,35 @@ install_rustup() {
 setup_neovim_providers() {
 	step "配置 Neovim 运行环境 (Python)"
 
-	# options.lua 固定使用该虚拟环境作为 Python provider。
 	local NVIM_VENV="$HOME/.virtualenvs/nvim-python"
+	local pin_file="${XDG_CONFIG_HOME:-$HOME/.config}/uv/.python-version"
+	local python_request managed_python current_python
 
 	if ! command -v uv &>/dev/null; then
 		error "uv 未安装，无法配置 Neovim Python provider"
 		return 1
 	fi
+	if [[ ! -r "$pin_file" ]] || ! IFS= read -r python_request <"$pin_file" || [[ -z "$python_request" ]]; then
+		error "uv 全局 Python 版本文件缺失或为空: $pin_file"
+		return 1
+	fi
+	managed_python=$(uv python find "$python_request" --managed-python) || {
+		error "uv 无法解析 Neovim provider 所需 Python: $python_request"
+		return 1
+	}
 
-	info "使用 uv 创建 Neovim 专属 Python 虚拟环境: $NVIM_VENV"
-	if [ ! -d "$NVIM_VENV" ]; then
-		uv venv "$NVIM_VENV" -q
+	if [[ -x "$NVIM_VENV/bin/python" ]]; then
+		current_python=$(readlink -f "$NVIM_VENV/bin/python")
+	else
+		current_python=""
+	fi
+	if [[ "$current_python" != "$(readlink -f "$managed_python")" ]]; then
+		info "重建 Neovim Python 虚拟环境: $NVIM_VENV"
+		rm -rf -- "$NVIM_VENV"
+		uv venv --python "$managed_python" "$NVIM_VENV" -q
 	fi
 	info "安装 pynvim 到虚拟环境..."
-	uv pip install -p "$NVIM_VENV" pynvim -q
+	uv pip install -p "$NVIM_VENV/bin/python" pynvim -q
 	success "Python 虚拟环境配置完成"
 }
 
@@ -859,6 +925,103 @@ install_tmux_plugins() {
 	success "Tmux 插件安装完成"
 }
 
+verify_runtime_ownership() {
+	local ok=true uv_python actual tool expected
+
+	uv_python=$(uv python find cpython --managed-python 2>/dev/null) || uv_python=""
+	for tool in python python3; do
+		actual=$(env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c "whence -p $tool" 2>/dev/null) || actual=""
+		if [[ -n "$uv_python" && -n "$actual" && "$(readlink -f "$actual")" == "$(readlink -f "$uv_python")" ]]; then
+			printf "  %-18s ${GREEN}✓ uv managed${NC}\\n" "$tool-owner"
+		else
+			printf "  %-18s ${RED}✗ 非 uv managed${NC}\\n" "$tool-owner"
+			ok=false
+		fi
+	done
+
+	if mise config get tools.python >/dev/null 2>&1; then
+		printf "  %-18s ${RED}✗ mise 仍声明 Python${NC}\\n" "python-policy"
+		ok=false
+	else
+		printf "  %-18s ${GREEN}✓ uv 独占管理${NC}\\n" "python-policy"
+	fi
+
+	if mise ls --installed python 2>/dev/null | grep -q '^python[[:space:]]'; then
+		printf "  %-18s ${RED}✗ mise 仍安装 Python${NC}\\n" "python-install"
+		ok=false
+	else
+		printf "  %-18s ${GREEN}✓ 无 mise Python${NC}\\n" "python-install"
+	fi
+
+	for tool in node pnpm tree-sitter lua java go uv; do
+		actual=$(env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c "whence -p $tool" 2>/dev/null) || actual=""
+		if mise which "$tool" >/dev/null 2>&1 && [[ "$actual" == "$HOME/.local/share/mise/shims/"* ]]; then
+			printf "  %-18s ${GREEN}✓ mise managed${NC}\\n" "$tool-owner"
+		else
+			printf "  %-18s ${RED}✗ 非 mise managed${NC}\\n" "$tool-owner"
+			ok=false
+		fi
+	done
+
+	actual=$(env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c 'whence -p rustc' 2>/dev/null) || actual=""
+	if [[ "$actual" == "$HOME/.cargo/bin/"* ]]; then
+		printf "  %-18s ${GREEN}✓ rustup managed${NC}\\n" "rust-owner"
+	else
+		printf "  %-18s ${RED}✗ 非 rustup managed${NC}\\n" "rust-owner"
+		ok=false
+	fi
+
+	for tool in git gpg gcc ld; do
+		actual=$(env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c "whence -p $tool" 2>/dev/null) || actual=""
+		expected="/usr/bin/$tool"
+		if [[ "$actual" == "$expected" ]]; then
+			printf "  %-18s ${GREEN}✓ system managed${NC}\\n" "$tool-owner"
+		else
+			printf "  %-18s ${RED}✗ 期望 $expected${NC}\\n" "$tool-owner"
+			ok=false
+		fi
+	done
+
+	actual=$(env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c 'whence -p clang' 2>/dev/null) || actual=""
+	if [[ -d /home/linuxbrew/.linuxbrew ]]; then
+		expected="/home/linuxbrew/.linuxbrew/opt/llvm/bin/clang"
+	else
+		expected="/usr/bin/clang"
+	fi
+	if [[ "$actual" == "$expected" ]]; then
+		printf "  %-18s ${GREEN}✓ explicit toolchain${NC}\\n" "clang-owner"
+	else
+		printf "  %-18s ${RED}✗ 期望 $expected${NC}\\n" "clang-owner"
+		ok=false
+	fi
+
+	actual=$(env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c 'whence -p psql' 2>/dev/null) || actual=""
+	if [[ -d /home/linuxbrew/.linuxbrew ]]; then
+		expected="/home/linuxbrew/.linuxbrew/opt/libpq/bin/psql"
+	else
+		expected="/usr/bin/psql"
+	fi
+	if [[ "$actual" == "$expected" ]]; then
+		printf "  %-18s ${GREEN}✓ client only${NC}\\n" "psql-owner"
+	else
+		printf "  %-18s ${RED}✗ 期望 $expected${NC}\\n" "psql-owner"
+		ok=false
+	fi
+
+	for tool in postgres mysqld mariadbd; do
+		actual=$(env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c "whence -p $tool" 2>/dev/null) || actual=""
+		if [[ -n "$actual" ]]; then
+			printf "  %-18s ${RED}✗ 宿主存在数据库服务端: $actual${NC}\\n" "database-server"
+			ok=false
+		fi
+	done
+	if $ok; then
+		printf "  %-18s ${GREEN}✓ container only${NC}\\n" "database-server"
+	fi
+
+	$ok
+}
+
 post_install_check() {
 	step "安装验证"
 
@@ -873,7 +1036,7 @@ post_install_check() {
 		clang luarocks sqlite3 uv dive trivy shellcheck
 		ffmpeg pdftotext glow pandoc dos2unix pv less unzip
 		gdb psql pgcli mycli iredis pspg
-		mise node npm pnpm tree-sitter lua python3 java go
+		mise node npm pnpm tree-sitter lua python python3 java go
 		neovim-node-host mmdc opencode pi voyager paseo
 		rustup cargo rustc clippy-driver rust-analyzer
 	)
@@ -930,6 +1093,10 @@ post_install_check() {
 			report_mermaid_error
 			all_ok=false
 		fi
+	fi
+
+	if ! verify_runtime_ownership; then
+		all_ok=false
 	fi
 
 	if timeout 20s nvim --headless --clean +qa >/dev/null 2>&1; then
@@ -1005,6 +1172,7 @@ main() {
 	apply_dotfiles
 	setup_hyprland_local_lua
 	setup_mise
+	setup_uv_python
 	install_rustup
 	setup_neovim_providers
 	install_oh_my_zsh

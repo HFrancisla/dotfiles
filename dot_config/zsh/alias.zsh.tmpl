@@ -117,7 +117,15 @@ if command -v docker &> /dev/null; then
 fi
 
 {{- if eq .chezmoi.osRelease.id "ubuntu" }}
-alias sysup='sudo apt update && sudo apt upgrade -y && brew update && brew upgrade'
+sysup() {
+    sudo apt update &&
+        sudo apt upgrade -y &&
+        brew update &&
+        brew upgrade &&
+        mise upgrade -y &&
+        uv tool upgrade --all &&
+        rustup update
+}
 {{- end }}
 
 if command -v docker &>/dev/null && docker compose version &>/dev/null; then

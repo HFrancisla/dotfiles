@@ -31,16 +31,34 @@ done
 ! grep -q 'git-delta' install_arch.sh install_ubuntu_wsl.sh
 ! grep -Eq '(^|[[:space:]])delta([[:space:]]|$)' install_arch.sh install_ubuntu_wsl.sh
 grep -q '^uv = "latest"$' dot_config/mise/config.toml
+! grep -Eq '^python[[:space:]]*=' dot_config/mise/config.toml
+test "$(cat dot_config/uv/dot_python-version)" = cpython
 python3 - <<'PY'
 import tomllib
 with open('dot_config/mise/config.toml', 'rb') as f:
     config = tomllib.load(f)
+assert 'python' not in config['tools'], config['tools']
 mermaid = config['tools']['npm:@mermaid-js/mermaid-cli']
 assert mermaid['version'] == 'latest'
 assert mermaid['allow_builds'] == ['puppeteer'], mermaid
+with open('dot_config/uv/uv.toml', 'rb') as f:
+    uv = tomllib.load(f)
+assert uv['python-preference'] == 'only-managed', uv
+assert uv['index-url'] == 'https://mirrors.aliyun.com/pypi/simple', uv
 PY
 ! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' install_arch.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
 ! sed -n '/local DEV_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh | grep -Eq '^[[:space:]]*uv[[:space:]]*$'
+grep -Eq '^[[:space:]]*libpq[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh)
+grep -Eq '^[[:space:]]*postgresql-libs[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' install_arch.sh)
+! grep -Eq '^[[:space:]]*(postgresql(@[0-9]+)?|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh)
+! grep -Eq '^[[:space:]]*(postgresql|mysql|mariadb)[[:space:]]*$' < <(sed -n '/local DB_PACKAGES=(/,/^[[:space:]]*)/p' install_arch.sh)
+! grep -Eq '^[[:space:]]*postgresql-client[[:space:]]*$' < <(sed -n '/local prerequisites=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh)
+! grep -q 'MYSQL_HISTFILE' dot_zshenv
+! grep -q 'CONDA_PREFIX' dot_zshenv
+! grep -q 'dotfiles_path_prefix' dot_zshenv
+! sed -n '/^sysup() {/,/^}/p' dot_config/zsh/alias.zsh.tmpl | grep -Eq 'uv python|managed_python|ln -sfn|mkdir -p'
+grep -q 'uv tool upgrade --all' dot_config/zsh/alias.zsh.tmpl
+! sed -n '/local CORE_PACKAGES=(/,/^[[:space:]]*)/p' install_ubuntu_wsl.sh | grep -Eq '^[[:space:]]*git[[:space:]]*$'
 test -d dot_config/nvim/lua/exact_plugins
 test ! -e dot_config/nvim/lua/plugins
 for ignored in \
@@ -56,7 +74,8 @@ done
 python3 - <<'PY'
 from pathlib import Path
 
-mise_owned = {"node", "pnpm", "tree-sitter", "lua", "luarocks", "python", "python3", "java", "go", "uv"}
+mise_owned = {"node", "pnpm", "tree-sitter", "lua", "luarocks", "java", "go", "uv"}
+uv_owned = {"python", "python3"}
 for installer in ("install_arch.sh", "install_ubuntu_wsl.sh"):
     text = Path(installer).read_text()
     assert "set -Eeuo pipefail\numask 022" in text
@@ -79,15 +98,32 @@ for installer in ("install_arch.sh", "install_ubuntu_wsl.sh"):
     assert "nvim --headless --clean +qa" in text
     if installer == "install_arch.sh":
         assert 'git clone --depth 1 https://aur.archlinux.org/yay.git "$yay_dir/yay"' in text
-    assert text.index("\tsetup_mise\n") < text.index("\tsetup_neovim_providers\n")
+    assert text.index("\tsetup_mise\n") < text.index("\tsetup_uv_python\n") < text.index("\tsetup_neovim_providers\n")
     runtime_dirs = text[text.index("setup_runtime_dirs() {"):text.index("setup_mise() {")]
-    for name in ("gdb", "postgresql", "zsh", "mycli", "pgcli", "iredis", "less", "mysql", "redis-cli"):
+    for name in ("gdb", "postgresql", "zsh", "mycli", "pgcli", "iredis", "less", "redis-cli"):
         assert f'"$state_dir/{name}"' in runtime_dirs, f"{installer} missing state dir: {name}"
-    assert 'chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,mysql,redis-cli}' in runtime_dirs
+    assert 'chmod 700 "$state_dir"/{gdb,postgresql,zsh,mycli,pgcli,iredis,less,redis-cli}' in runtime_dirs
 
-    mise_region = text[text.index("setup_mise() {"):text.index("install_rustup() {")]
+    mise_region = text[text.index("setup_mise() {"):text.index("setup_uv_python() {")]
     assert 'MISE_JOBS=1' in mise_region and 'MISE_HTTP_DOWNLOAD_TIMEOUT=10m' in mise_region
     assert 'timeout --signal=TERM --kill-after=30s 20m mise install --yes --jobs 1' in mise_region
+    uv_region = text[text.index("setup_uv_python() {"):text.index("install_rustup() {")]
+    assert 'uv python install "$python_request"' in uv_region
+    assert 'uv python find "$python_request" --managed-python' in uv_region
+    assert 'ln -sfn "$managed_python" "$HOME/.local/bin/python"' in uv_region
+    assert 'ln -sfn "$managed_python" "$HOME/.local/bin/python3"' in uv_region
+    assert 'mise uninstall --all --yes python' in uv_region
+    provider_region = text[text.index("setup_neovim_providers() {"):text.index("install_oh_my_zsh() {")]
+    assert 'uv python find "$python_request" --managed-python' in provider_region
+    assert 'uv venv --python "$managed_python"' in provider_region
+    ownership_region = text[text.index("verify_runtime_ownership() {"):text.index("post_install_check() {")]
+    assert 'mise config get tools.python' in ownership_region
+    assert 'mise ls --installed python' in ownership_region
+    assert 'uv python find cpython --managed-python' in ownership_region
+    assert 'env -u VIRTUAL_ENV -u CONDA_PREFIX zsh -c' in ownership_region
+    assert 'expected="/usr/bin/$tool"' in ownership_region
+    assert '"psql-owner"' in ownership_region
+    assert 'postgres mysqld mariadbd' in ownership_region
     post_check = text[text.index("post_install_check() {"):]
     assert 'resolved=$(type -P "$tool"' in post_check
     assert 'resolved=$(command -v "$tool"' not in post_check
@@ -100,6 +136,8 @@ for installer in ("install_arch.sh", "install_ubuntu_wsl.sh"):
     }
     overlap = mise_owned & package_tokens
     assert not overlap, f"{installer} package manager duplicates mise-owned tools: {sorted(overlap)}"
+    uv_overlap = uv_owned & package_tokens
+    assert not uv_overlap, f"{installer} package manager duplicates uv-owned tools: {sorted(uv_overlap)}"
 PY
 for f in dot_zshenv dot_config/zsh/dot_zshrc dot_config/zsh/dot_zprofile; do zsh -n "$f"; done
 while IFS= read -r -d '' f; do luac -p "$f"; done < <(find dot_config -name '*.lua' -print0)
@@ -161,7 +199,6 @@ assert 'export SAVEHIST=' not in zshrc
 assert 'typeset +x HISTFILE HISTSIZE SAVEHIST' in zshrc
 assert 'HISTFILE="$XDG_STATE_HOME/zsh/history"' in zshrc
 assert 'export LESSHISTFILE="$XDG_STATE_HOME/less/history"' in zshenv
-assert 'export MYSQL_HISTFILE="$XDG_STATE_HOME/mysql/history"' in zshenv
 assert 'export REDISCLI_HISTFILE="$XDG_STATE_HOME/redis-cli/history"' in zshenv
 assert 'export LANG="${LANG:-C.UTF-8}"' in zshenv
 assert 'export LANG="C.UTF-8"' not in zshenv
@@ -187,20 +224,25 @@ echo '[2] render and apply to temporary homes'
 "${arch[@]}" apply --no-pager --color=false
 "${empty_identity[@]}" execute-template <dot_config/git/config.tmpl >"$tmp/git-empty-identity.conf"
 ! grep -qx '\[user\]' "$tmp/git-empty-identity.conf"
-! git config get --file "$tmp/git-empty-identity.conf" user.name >/dev/null
-! git config get --file "$tmp/git-empty-identity.conf" user.email >/dev/null
-git config get --file "$tmp/git-empty-identity.conf" core.pager >/dev/null
+! git config --file "$tmp/git-empty-identity.conf" --get user.name >/dev/null
+! git config --file "$tmp/git-empty-identity.conf" --get user.email >/dev/null
+git config --file "$tmp/git-empty-identity.conf" --get core.pager >/dev/null
 u="$tmp/home"
 a="$tmp/home-arch"
 for dest in "$u" "$a"; do
     zsh -n "$dest/.config/zsh/alias.zsh"
-    test "$(git config get --file "$dest/.config/git/config" user.name)" = 'A # B "quoted" \ path'
-    test "$(git config get --file "$dest/.config/git/config" user.email)" = test@example.invalid
-    ! git config get --file "$dest/.config/git/config" core.editor >/dev/null
-    test "$(git config get --file "$dest/.config/git/config" core.pager)" = 'diff-so-fancy | less --tabs=4 -RFX'
-    test "$(git config get --file "$dest/.config/git/config" interactive.diffFilter)" = 'diff-so-fancy --patch'
-    test "$(git config get --file "$dest/.config/git/config" --all credential.helper | tail -n 1)" = "cache --timeout=3600"
-    test "$(readlink "$dest/.config/pip/pip.conf")" = pip.ini
+    test "$(git config --file "$dest/.config/git/config" --get user.name)" = 'A # B "quoted" \ path'
+    test "$(git config --file "$dest/.config/git/config" --get user.email)" = test@example.invalid
+    ! git config --file "$dest/.config/git/config" --get core.editor >/dev/null
+    test "$(git config --file "$dest/.config/git/config" --get core.pager)" = 'diff-so-fancy | less --tabs=4 -RFX'
+    test "$(git config --file "$dest/.config/git/config" --get interactive.diffFilter)" = 'diff-so-fancy --patch'
+    test "$(git config --file "$dest/.config/git/config" --get gpg.program)" = /usr/bin/gpg
+    test "$(cat "$dest/.config/uv/.python-version")" = cpython
+    grep -qx 'python-preference = "only-managed"' "$dest/.config/uv/uv.toml"
+    grep -qx 'index-url = "https://mirrors.aliyun.com/pypi/simple"' "$dest/.config/uv/uv.toml"
+    test ! -e "$dest/bin/pip"
+    test ! -e "$dest/bin/pip3"
+    test "$(git config --file "$dest/.config/git/config" --get-all credential.helper | tail -n 1)" = "cache --timeout=3600"
     test "$(stat -c %a "$dest/.ssh/config")" = 600
     test "$(stat -c %a "$dest/.ssh/config.d/10-dotfiles.conf")" = 600
     test "$(grep -c 'Include.*10-dotfiles.conf' "$dest/.ssh/config")" = 1
@@ -223,6 +265,7 @@ for dest in "$u" "$a"; do
     test "$(yq eval '.aliases.co' "$dest/.config/gh/config.yml")" = 'pr checkout'
     test ! -e "$dest/.config/gh/hosts.yml"
 done
+
 test "$(VISUAL=nvim EDITOR=nvim GIT_CONFIG_GLOBAL="$u/.config/git/config" GIT_CONFIG_NOSYSTEM=1 git var GIT_EDITOR)" = nvim
 test "$(VISUAL='' EDITOR=nvim GIT_CONFIG_GLOBAL="$u/.config/git/config" GIT_CONFIG_NOSYSTEM=1 git var GIT_EDITOR)" = nvim
 test ! -e "$u/.config/hypr"
@@ -413,12 +456,21 @@ echo '[5] Zsh PATH, history, aliases, proxy and Git workflow'
 zsh -f -c '
   source "$1"
   [[ "$LESSHISTFILE" == "$XDG_STATE_HOME/less/history" ]] || exit 1
-  [[ "$MYSQL_HISTFILE" == "$XDG_STATE_HOME/mysql/history" ]] || exit 1
   [[ "$REDISCLI_HISTFILE" == "$XDG_STATE_HOME/redis-cli/history" ]] || exit 1
   first=$PATH
   source "$1"
   [[ "$PATH" == "$first" ]] || { print -u2 "PATH not idempotent"; exit 1; }
   [[ ${#path} == ${#${(u)path}} ]] || exit 1
+  [[ "$(whence -p git)" == /usr/bin/git ]] || exit 1
+  [[ "$(whence -p gpg)" == /usr/bin/gpg ]] || exit 1
+  [[ "$(whence -p gcc)" == /usr/bin/gcc ]] || exit 1
+  [[ "$(whence -p ld)" == /usr/bin/ld ]] || exit 1
+  if [[ -d /home/linuxbrew/.linuxbrew ]]; then
+    [[ "$(whence -p clang)" == /home/linuxbrew/.linuxbrew/opt/llvm/bin/clang ]] || exit 1
+    [[ "$(whence -p psql)" == /home/linuxbrew/.linuxbrew/opt/libpq/bin/psql ]] || exit 1
+  else
+    [[ -n "$(whence -p clang)" ]] || exit 1
+  fi
 ' _ "$root/dot_zshenv"
 # A child shell must read ~/.zshenv again, not inherit an exported ZDOTDIR.
 mkdir -p "$tmp/zhome/.config/zsh"
@@ -429,6 +481,17 @@ env -u ZDOTDIR HOME="$tmp/zhome" zsh -c '
     [[ -z "$(command env | command grep "^ZDOTDIR=")" ]] || exit 1
     unset DOTFILES_ENV_LOADED
     zsh -c "test \"\$DOTFILES_ENV_LOADED\" = 1"
+'
+
+mkdir -p "$tmp/zhome-venv/.venv/bin" "$tmp/zhome-venv/.local/share/mise/shims"
+cp dot_zshenv "$tmp/zhome-venv/.zshenv"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/zhome-venv/.venv/bin/python"
+chmod +x "$tmp/zhome-venv/.venv/bin/python"
+env -u ZDOTDIR HOME="$tmp/zhome-venv" VIRTUAL_ENV="$tmp/zhome-venv/.venv" PATH=/usr/bin:/bin zsh -c '
+    [[ "$(whence -p python)" == "$VIRTUAL_ENV/bin/python" ]] || exit 1
+    first=$PATH
+    zsh -c '"'"'[[ "$(whence -p python)" == "$VIRTUAL_ENV/bin/python" ]]'"'"' || exit 1
+    [[ "$PATH" == "$first" ]] || exit 1
 '
 
 # Simulate Oh My Zsh's history floor and verify our final policy wins without exporting shell-only state.

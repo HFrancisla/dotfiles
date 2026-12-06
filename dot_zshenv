@@ -10,20 +10,11 @@ export XDG_STATE_HOME="$HOME/.local/state"
 
 # 仍默认写入 HOME 根目录的 CLI state 统一放到 XDG_STATE_HOME。
 export LESSHISTFILE="$XDG_STATE_HOME/less/history"
-export MYSQL_HISTFILE="$XDG_STATE_HOME/mysql/history"
 export REDISCLI_HISTFILE="$XDG_STATE_HOME/redis-cli/history"
 
 ZDOTDIR="$XDG_CONFIG_HOME/zsh"
 # 不导出 ZDOTDIR，确保子 Zsh 仍从 ~/.zshenv 开始启动。
 typeset +x ZDOTDIR
-
-typeset -U path PATH
-# 优先级：mise > Homebrew LLVM > Homebrew > Rust > WSL > 个人目录 > 系统目录。
-export PATH="$HOME/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
-
-if [[ -d "/usr/lib/wsl/lib" ]]; then
-    export PATH="/usr/lib/wsl/lib:$PATH"
-fi
 
 export LANG="${LANG:-C.UTF-8}"
 
@@ -32,20 +23,31 @@ export PSQLRC="$XDG_CONFIG_HOME/postgresql/psqlrc"
 export PSPG_CONF="$XDG_CONFIG_HOME/pspg/pspgconf"
 export IREDIS_CONFIG="$XDG_CONFIG_HOME/iredis/iredisrc"
 
-if [[ -f "$HOME/.cargo/env" ]]; then
-    . "$HOME/.cargo/env"
-    path=("$HOME/.cargo/bin" $path)
-fi
+# 项目 venv > mise/uv/rustup > 显式 Homebrew 工具 > system > Homebrew 通用 bin。
+typeset -U path PATH
 
-# Linuxbrew 固定安装路径，避免每次启动 shell 调用 brew shellenv。
-if [ -d "/home/linuxbrew/.linuxbrew" ]; then
-    export HOMEBREW_PREFIX="/home/linuxbrew/.linuxbrew"
-    export PATH="$HOMEBREW_PREFIX/bin:$HOMEBREW_PREFIX/sbin:$PATH"
-    export PATH="$HOMEBREW_PREFIX/opt/llvm/bin:$PATH"
+if [[ -d /home/linuxbrew/.linuxbrew ]]; then
+    export HOMEBREW_PREFIX=/home/linuxbrew/.linuxbrew
     export HOMEBREW_NO_ANALYTICS=1
     export HOMEBREW_NO_ENV_HINTS=1
 fi
 
-export PATH="$HOME/.local/share/mise/shims:$PATH"
+path=(
+    "$HOME/.local/share/mise/shims"
+    "$HOME/bin"
+    "$HOME/.local/bin"
+    "$HOME/.cargo/bin"
+    /home/linuxbrew/.linuxbrew/opt/llvm/bin
+    /home/linuxbrew/.linuxbrew/opt/libpq/bin
+    /usr/lib/wsl/lib
+    /usr/local/bin /usr/local/sbin /usr/sbin /usr/bin /sbin /bin
+    /home/linuxbrew/.linuxbrew/bin
+    /home/linuxbrew/.linuxbrew/sbin
+    $path
+)
+
+if [[ -n "${VIRTUAL_ENV:-}" && -d "$VIRTUAL_ENV/bin" ]]; then
+    path=("$VIRTUAL_ENV/bin" $path)
+fi
 
 umask 022

@@ -233,9 +233,45 @@ mise() {
     )
     assert result.returncode == 23, result
 
+    # uv owns the development Python runtime. The installer must read the
+    # deployed latest-stable CPython request, install default python/python3
+    # entry points, and reject a missing request without touching the host interpreter.
+    uv_config = home / ".config/uv"
+    uv_config.mkdir(parents=True, exist_ok=True)
+    (uv_config / ".python-version").write_text("cpython\n")
+    uv_mock = (
+        functions
+        + r"""uv() {
+    test "$1" = python || return 81
+    case "$2" in
+        install)
+            test "$3" = cpython && test "$#" = 3 || return 82
+            managed="$HOME/.local/share/uv/python/cpython-3.15-test/bin/python3.15"
+            mkdir -p "${managed%/*}"
+            printf '#!/bin/sh\nexit 0\n' >"$managed"
+            chmod +x "$managed"
+            ;;
+        find)
+            test "$3" = cpython && test "$4" = --managed-python || return 83
+            printf '%s\n' "$HOME/.local/share/uv/python/cpython-3.15-test/bin/python3.15"
+            ;;
+        *) return 84;;
+    esac
+}
+"""
+        + function(text, "setup_uv_python")
+        + 'setup_uv_python\ntest "$(readlink -f "$HOME/.local/bin/python")" = "$(readlink -f "$HOME/.local/bin/python3")"\n'
+    )
+    result = subprocess.run(["bash", "-c", uv_mock], env=env, cwd=home, capture_output=True)
+    assert result.returncode == 0, result
+    (uv_config / ".python-version").unlink()
+    result = subprocess.run(["bash", "-c", uv_mock], env=env, cwd=home, capture_output=True)
+    assert result.returncode != 0, result
+    (uv_config / ".python-version").write_text("cpython\n")
+
     print(
         f"{name}: non-interactive chezmoi init/apply, pager isolation, repeat, "
-        "conflict overwrite, raw pipe, no-TTY, downloader and mise checks passed"
+        "conflict overwrite, raw pipe, no-TTY, downloader, mise and uv checks passed"
     )
 
 
