@@ -12,7 +12,7 @@ null_string = '⟨NULL⟩'
 table_format = psql_unicode
 expand = False
 auto_expand = True
-pager = env PAGER=less pspg --only-for-tables
+pager = env PAGER=less pspg
 
 history_file = ~/.local/state/pgcli/history
 log_file = ~/.local/state/pgcli/log

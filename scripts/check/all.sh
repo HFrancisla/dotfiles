@@ -303,8 +303,8 @@ PYLOCK
     test "$(stat -c %a "$dest/.ssh/config.d/10-dotfiles.conf")" = 600
     test "$(grep -c 'Include.*10-dotfiles.conf' "$dest/.ssh/config")" = 1
     grep -q '^table_format = psql_unicode$' "$dest/.config/pgcli/config"
-    grep -qx 'pager = env PAGER=less pspg --only-for-tables' "$dest/.config/pgcli/config"
-    grep -qx 'pager = env PAGER=less pspg --only-for-tables' "$dest/.config/mycli/myclirc"
+    grep -qx 'pager = env PAGER=less pspg' "$dest/.config/pgcli/config"
+    grep -qx 'pager = env PAGER=less pspg' "$dest/.config/mycli/myclirc"
     grep -qx 'history_file = ~/.local/state/mycli/history' "$dest/.config/mycli/myclirc"
     grep -qx 'log_file = ~/.local/state/mycli/log' "$dest/.config/mycli/myclirc"
     grep -qx 'history_file = ~/.local/state/pgcli/history' "$dest/.config/pgcli/config"
@@ -316,7 +316,8 @@ PYLOCK
     grep -qx 'theme = 22' "$dest/.config/pspg/pspgconf"
     grep -qx 'no_mouse = true' "$dest/.config/pspg/pspgconf"
     assert_not 'pspg should not pin redundant defaults' grep -Eq '^(show_scrollbar|last_row_search|progressive_load_mode|border_type)[[:space:]]*=' "$dest/.config/pspg/pspgconf"
-    assert_not 'iredis pager must stay unset' grep -Eq '^pager[[:space:]]*=' "$dest/.config/iredis/iredisrc"
+    grep -Fxq 'pager = less -+S -+X -F' "$dest/.config/iredis/iredisrc"
+    grep -Fxq "\\setenv PSQL_PAGER 'pspg'" "$dest/.config/postgresql/psqlrc"
     test "$(stat -c %a "$dest/.config/gh/config.yml")" = 600
     test "$(yq eval '.aliases.co' "$dest/.config/gh/config.yml")" = 'pr checkout'
     test ! -e "$dest/.config/gh/hosts.yml"
@@ -414,9 +415,14 @@ for dest in "$u" "$a"; do
 done
 
 echo '[4] database pager behavior'
+# Run the client and pager checks with the actual rendered shell environment.
+pager_env() {
+    HOME="$u" zsh -f -c 'source "$HOME/.zshenv"; exec "$@"' _ "$@"
+}
+pager_env sh -c 'test "$PAGER" = less && test "$LESS" = -FR && test "$PSPG" = "--only-for-tables --quit-if-one-screen --raw-input-on-quit-if-one-screen"'
 mkdir -p "$u/.local/state/"{mycli,pgcli,iredis}
 mycli_python=$(head -1 "$(command -v mycli)" | sed 's/^#!//')
-HOME="$u" PAGER=less LESS=-R "$mycli_python" - "$u/.config/mycli/myclirc" <<'PY'
+pager_env "$mycli_python" - "$u/.config/mycli/myclirc" <<'PY'
 import os
 import sys
 
@@ -440,12 +446,12 @@ assert main["log_file"] == "~/.local/state/mycli/log"
 assert client.config["colors"]["completion-menu.completion"] == "bg:#008888 #ffffff"
 assert client.config["colors"]["bottom-toolbar"] == "bg:#3a3a5c #c0c0d0"
 client.configure_pager()
-assert os.environ["PAGER"] == "env PAGER=less pspg --only-for-tables"
-assert os.environ["LESS"] == "-R"
+assert os.environ["PAGER"] == 'env PAGER=less pspg'
+assert os.environ["LESS"] == "-FR"
 PY
 
 pgcli_python=$(head -1 "$(command -v pgcli)" | sed 's/^#!//')
-HOME="$u" PAGER=less LESS=-R "$pgcli_python" - "$u/.config/pgcli/config" "$tmp" <<'PY'
+pager_env "$pgcli_python" - "$u/.config/pgcli/config" "$tmp" <<'PY'
 import os
 import pathlib
 import sys
@@ -454,8 +460,8 @@ from pgcli.main import PGCli, OutputSettings, format_output
 
 config_path, out_dir = sys.argv[1:3]
 client = PGCli(pgclirc_file=config_path)
-assert os.environ["PAGER"] == "env PAGER=less pspg --only-for-tables"
-assert os.environ["LESS"] == "-R"
+assert os.environ["PAGER"] == 'env PAGER=less pspg'
+assert os.environ["LESS"] == "-FR"
 assert client.config["main"]["smart_completion"] == "True"
 assert client.config["main"]["timing"] == "True"
 assert client.config["main"]["enable_pager"] == "True"
@@ -503,24 +509,121 @@ SH
 chmod +x "$tmp/bin/pager-fallback"
 
 : >"$tmp/table.marker"
-printf q | timeout 3 script -qfec \
-    "PAGER_MARKER='$tmp/table.marker' PAGER='$tmp/bin/pager-fallback' PSPG_CONF='$u/.config/pspg/pspgconf' TERM=xterm pspg --only-for-tables '$tmp/pgcli-table.txt'" \
+printf q | pager_env timeout 3 script -qfec \
+    "PAGER_MARKER='$tmp/table.marker' PAGER='$tmp/bin/pager-fallback' PSPG_CONF='$u/.config/pspg/pspgconf' TERM=xterm pspg '$tmp/pgcli-table.txt'" \
     /dev/null >/dev/null 2>&1 || true
 test ! -s "$tmp/table.marker"
 
 : >"$tmp/vertical.marker"
-printf q | timeout 3 script -qfec \
-    "PAGER_MARKER='$tmp/vertical.marker' PAGER='$tmp/bin/pager-fallback' PSPG_CONF='$u/.config/pspg/pspgconf' TERM=xterm pspg --only-for-tables '$tmp/pgcli-vertical.txt'" \
+printf q | pager_env timeout 3 script -qfec \
+    "PAGER_MARKER='$tmp/vertical.marker' PAGER='$tmp/bin/pager-fallback' PSPG_CONF='$u/.config/pspg/pspgconf' TERM=xterm pspg '$tmp/pgcli-vertical.txt'" \
     /dev/null >/dev/null 2>&1 || true
 test ! -s "$tmp/vertical.marker"
 
 : >"$tmp/text.marker"
-PAGER_MARKER="$tmp/text.marker" PAGER="$tmp/bin/pager-fallback" PSPG_CONF="$u/.config/pspg/pspgconf" TERM=xterm \
-    pspg --only-for-tables "$tmp/plain-text.txt" >/dev/null 2>&1
+pager_env env PAGER_MARKER="$tmp/text.marker" PAGER="$tmp/bin/pager-fallback" TERM=xterm \
+    pspg "$tmp/plain-text.txt" >/dev/null 2>&1
 grep -qx fallback "$tmp/text.marker"
 
+# Exercise the configured pager in a real 24x80 terminal, without a database.
+pager_env python3 - "$u" "$tmp" <<'PYPTY'
+import fcntl
+import os
+import pathlib
+import pty
+import re
+import select
+import shlex
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+home, temp = map(pathlib.Path, sys.argv[1:3])
+config = (home / ".config/pgcli/config").read_text()
+pager = next(line.split("=", 1)[1].strip() for line in config.splitlines() if line.startswith("pager ="))
+env = dict(os.environ, TERM="xterm")
+assert env["PSPG_CONF"] == str(home / ".config/pspg/pspgconf")
+short_table = (temp / "pgcli-table.txt").read_text()
+long_table = (
+    "┌────┬───────┐\n│ id │ name  │\n├────┼───────┤\n"
+    + "".join(f"│ {i:2} │ Alice │\n" for i in range(50))
+    + "└────┴───────┘\n(50 rows)\n"
+)
+
+def check(command, data, interactive):
+    input_path = temp / "pager-input.txt"
+    input_path.write_text(data)
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+
+    def setup():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    with input_path.open("rb") as stdin:
+        process = subprocess.Popen(shlex.split(command), stdin=stdin, stdout=slave,
+                                   stderr=slave, env=env, preexec_fn=setup)
+    os.close(slave)
+    output = bytearray()
+    try:
+        deadline = time.monotonic() + 5
+        sent_quit = False
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.05)[0]:
+                try:
+                    output.extend(os.read(master, 65536))
+                except OSError:
+                    break
+            # A long result must enter the pager before receiving q.
+            if interactive and output and not sent_quit and process.poll() is None:
+                os.write(master, b"q")
+                sent_quit = True
+        assert process.wait(timeout=1) == 0, bytes(output)
+        if interactive:
+            assert sent_quit and b"\x1b[?1049h" in output and b"\x1b[?1049l" in output, bytes(output)
+        else:
+            assert b"\x1b[?1049h" not in output, bytes(output)
+            rendered = bytes(output).replace(b"\r\n", b"\n")
+            if not data.startswith("┌"):
+                # less may emit terminal setup/cleanup sequences even when it auto-exits.
+                rendered = re.sub(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|[=>])", b"", rendered).replace(b"\r", b"")
+            assert rendered == data.encode(), bytes(output)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+
+for data, interactive in (
+    (short_table, False),
+    ("ordinary short text\n", False),
+    (long_table, True),
+    ("ordinary long text\n" * 50, True),
+):
+    check(pager, data, interactive)
+
+psqlrc = (home / ".config/postgresql/psqlrc").read_text()
+psql_pager = next(shlex.split(line)[2] for line in psqlrc.splitlines() if line.startswith(r"\setenv PSQL_PAGER"))
+assert psql_pager == "pspg"
+check(psql_pager, short_table, False)
+check(psql_pager, long_table, True)
+check(psql_pager, "ordinary short text\n", False)
+check(psql_pager, "ordinary long text\n" * 50, True)
+
+check(env["PAGER"], "ordinary short text\n", False)
+check(env["PAGER"], "ordinary long text\n" * 50, True)
+
+iredis_config = (home / ".config/iredis/iredisrc").read_text()
+iredis_pager = next(line.split("=", 1)[1].strip() for line in iredis_config.splitlines() if line.startswith("pager ="))
+env["LESS"] = "-SRX"
+check(iredis_pager, "ordinary short text\n", False)
+check(iredis_pager, "ordinary long text\n" * 50, True)
+PYPTY
+
 iredis_python=$(head -1 "$(command -v iredis)" | sed 's/^#!//')
-HOME="$u" PAGER=less LESS=-R "$iredis_python" - "$u/.config/iredis/iredisrc" <<'PY'
+pager_env "$iredis_python" - "$u/.config/iredis/iredisrc" <<'PY'
 import os
 import sys
 
@@ -528,13 +631,22 @@ import iredis.config as config_module
 from iredis.client import Client
 
 config_module.load_config_files(sys.argv[1])
-assert not config_module.config.pager
+assert config_module.config.pager == "less -+S -+X -F"
 assert config_module.config.history_location == "~/.local/state/iredis/history"
 assert not config_module.config.log_location
 client = object.__new__(Client)
 Client.set_default_pager(client, config_module.config)
-assert os.environ["PAGER"] == "less"
-assert os.environ["LESS"] == "-R"
+assert os.environ["PAGER"] == "less -+S -+X -F"
+assert os.environ["LESS"] == "-FR"
+
+from unittest.mock import patch
+from prompt_toolkit.formatted_text import FormattedText
+from iredis.entry import write_result
+
+with patch("iredis.entry.click.echo_via_pager") as echo:
+    write_result(FormattedText([("", "row\n" * 50)]), max_height=24)
+    echo.assert_called_once()
+assert os.environ["LESS"] == "-SRX"  # upstream overrides it for formatted results
 PY
 
 echo '[5] GPU counters and fallback'

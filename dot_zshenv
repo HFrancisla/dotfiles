@@ -1,7 +1,8 @@
 export EDITOR="nvim"
 export VISUAL="nvim"
 export PAGER="less"
-export LESS="-R"
+export LESS="-FR"
+export PSPG="--only-for-tables --quit-if-one-screen --raw-input-on-quit-if-one-screen"
 
 # Config/data/state use the paths deployed by chezmoi and application configs.
 export XDG_CONFIG_HOME="$HOME/.config"

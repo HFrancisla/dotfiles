@@ -8,7 +8,8 @@ raw = False
 decode = utf-8
 
 enable_pager = True
-# 继承全局 PAGER=less 与 LESS=-R，长文本保持软换行。
+# iredis 在格式化长结果时强制 LESS=-SRX；恢复按需分页、软换行及独立屏幕。
+pager = less -+S -+X -F
 
 history_location = ~/.local/state/iredis/history
 

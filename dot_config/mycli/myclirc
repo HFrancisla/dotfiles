@@ -10,7 +10,7 @@ null_string = ⟨NULL⟩
 table_format = psql_unicode
 auto_vertical_output = True
 
-pager = env PAGER=less pspg --only-for-tables
+pager = env PAGER=less pspg
 
 history_file = ~/.local/state/mycli/history
 log_file = ~/.local/state/mycli/log

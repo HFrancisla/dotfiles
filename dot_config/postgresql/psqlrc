@@ -5,8 +5,8 @@
 \pset linestyle unicode
 \pset border 2
 \x auto
--- 表格使用 pspg；非表格回退到 PAGER=less，避免 --only-for-tables 递归调用自身。
-\setenv PSQL_PAGER 'pspg --only-for-tables'
+-- 选择 pspg，分页行为继承全局 PSPG 与 LESS。
+\setenv PSQL_PAGER 'pspg'
 
 \set PROMPT1 '%n@%M:%/%R%x%# '
 \set PROMPT2 '%R%x  ... > '
