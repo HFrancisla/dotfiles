@@ -285,8 +285,25 @@ for tool, entries in lock.items():
         sidecars.add(path)
 assert sidecars == {p.parent for p in (root / 'locks').rglob('aube-lock.yaml')}, sidecars
 PYLOCK
-    zsh -n "$dest/.config/zsh/alias.zsh"
-    zsh -n "$dest/.config/zsh/gpall.zsh"
+    for module in alias functions agy gpall; do
+        zsh -n "$dest/.config/zsh/$module.zsh"
+    done
+    zsh -f -c '
+        alias l="ls -lah"
+        alias ll="ls -lh"
+        alias la="ls -lAh"
+        alias lsa="ls -lah"
+        source "$1"
+        [[ ${+aliases[lsa]} == 0 && ${+aliases[cat]} == 0 ]] || exit 1
+        [[ "$(whence -p cat)" == "$(whence cat)" ]] || exit 1
+        function eza { print -r -- "$*" }
+        base="--classify=auto --icons=auto --group-directories-first --time-style=iso"
+        [[ "$(eval ls)" == "$base" && "$(eval l)" == "$base" ]] || exit 1
+        [[ "$(eval ll)" == "$base --long --header" ]] || exit 1
+        [[ "$(eval la)" == "$base --long --header --all" ]] || exit 1
+        [[ "$(eval lt)" == "$base --tree --level=2" ]] || exit 1
+        [[ "$(eval "ll --group")" == "$base --long --header --group" ]] || exit 1
+    ' _ "$dest/.config/zsh/alias.zsh"
     test "$(git config --file "$dest/.config/git/config" --get user.name)" = 'A # B "quoted" \ path'
     test "$(git config --file "$dest/.config/git/config" --get user.email)" = test@example.invalid
     assert_not 'Git config must defer editor to environment' git config --file "$dest/.config/git/config" --get core.editor >/dev/null
@@ -411,7 +428,7 @@ for dest in "$u" "$a"; do
                 [[ $rc == 0 && "$output" == *"==> Rust" && "$output" != *"Failed:"* ]] || exit 1
             fi
         done
-    ' _ "$dest/.config/zsh/alias.zsh" "$tmp/sysup.log" "$([[ "$dest" == "$u" ]] && echo ubuntu || echo arch)"
+    ' _ "$dest/.config/zsh/functions.zsh" "$tmp/sysup.log" "$([[ "$dest" == "$u" ]] && echo ubuntu || echo arch)"
 done
 
 echo '[4] database pager behavior'
@@ -726,6 +743,10 @@ cat >"$tmp/zhome-history/.oh-my-zsh/oh-my-zsh.sh" <<'SH'
 (( SAVEHIST < 10000 )) && SAVEHIST=10000
 setopt HIST_IGNORE_DUPS
 setopt SHARE_HISTORY
+alias l='ls -lah'
+alias ll='ls -lh'
+alias la='ls -lAh'
+alias lsa='ls -lah'
 SH
 env -u NAME -u VERSION -u ID -u ID_LIKE -u PRETTY_NAME -u VERSION_ID \
     HISTFILE=/tmp/inherited-history HISTSIZE=123 SAVEHIST=456 \
@@ -733,18 +754,22 @@ env -u NAME -u VERSION -u ID -u ID_LIKE -u PRETTY_NAME -u VERSION_ID \
     /usr/bin/zsh -dfi -c '
         mkdir -p "$XDG_STATE_HOME/zsh"
         source "$1"
+        ZDOTDIR="${2:h}"
         source "$2"
         [[ "$HISTFILE" == "$XDG_STATE_HOME/zsh/history" ]] || exit 1
         [[ "$HISTSIZE" == 10000 && "$SAVEHIST" == 10000 ]] || exit 1
         [[ -o HIST_IGNORE_ALL_DUPS && -o HIST_REDUCE_BLANKS && -o SHARE_HISTORY ]] || exit 1
         [[ -z "${NAME+x}${VERSION+x}${ID+x}${ID_LIKE+x}${PRETTY_NAME+x}${VERSION_ID+x}" ]] || exit 1
         if export -p | grep -Eq " (HISTFILE|HISTSIZE|SAVEHIST)="; then exit 1; fi
+        for name in sysup mrun gnuke fgb uvact cdf rfv y proxy unproxy conda-mirror agy agy1 agy2 gpall; do
+            [[ ${+functions[$name]} == 1 ]] || exit 1
+        done
+        [[ ${+aliases[lsa]} == 0 && ${+aliases[cat]} == 0 ]] || exit 1
         print -s -- xdg-history-probe
         fc -W "$HISTFILE"
         grep -q xdg-history-probe "$HISTFILE"
     ' _ "$u/.config/zsh/.zprofile" "$u/.config/zsh/.zshrc"
 
-awk '/^proxy\(\) {/{copy=1} /^conda-mirror\(\) {/{copy=0} copy' dot_config/zsh/dot_zshrc >"$tmp/proxy.zsh"
 # Synthetic WSL + NAT/mirrored, regardless of the host running this test.
 cat >"$tmp/bin/grep" <<'SH'
 #!/bin/sh
@@ -771,7 +796,7 @@ PATH="$tmp/bin:$PATH" zsh -f -c '
     proxy 192.0.2.1 65536 >/dev/null 2>&1 && exit 1
     unproxy >/dev/null
     [[ -z "${http_proxy+x}${HTTP_PROXY+x}${all_proxy+x}${ALL_PROXY+x}" ]]
-' _ "$tmp/proxy.zsh"
+' _ "$u/.config/zsh/functions.zsh"
 
 cat >"$tmp/bin/matlab" <<'SH'
 #!/bin/sh
@@ -785,10 +810,11 @@ PATH="$tmp/bin:$PATH" zsh -f -c '
     alias -s tar >/dev/null
     alias -s tgz >/dev/null
     if alias -s tar.gz >/dev/null 2>&1; then exit 1; fi
+    source "$2"
     out=$(mrun "disp(1); exit") || exit 1
     [[ "$out" == *"<-r>"* && "$out" == *"<disp(1); exit>"* ]] || exit 1
     if mrun one two >/dev/null 2>&1; then exit 1; fi
-' _ "$u/.config/zsh/alias.zsh"
+' _ "$u/.config/zsh/alias.zsh" "$u/.config/zsh/functions.zsh"
 
 # Verify AGY argument forwarding without running the real agent or Bubblewrap.
 mkdir -p "$tmp/agy-home"
@@ -816,7 +842,7 @@ HOME="$tmp/agy-home" PATH="$tmp/bin:$PATH" zsh -f -c '
         [[ "$out" == "$expected" ]] || exit 1
     done
     [[ -d "$HOME/.agy-profiles/account1/.gemini" && -d "$HOME/.agy-profiles/account2/.gemini" ]]
-' _ "$u/.config/zsh/alias.zsh"
+' _ "$u/.config/zsh/agy.zsh"
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid
@@ -833,6 +859,7 @@ git -C "$tmp/producer" push -q
 printf '/nested/\n' >"$tmp/repo/.git/info/exclude"
 setsid --wait zsh -f -c '
     source "$1"
+    source "$4"
     out=$(gpall -n 2 "$2") || exit 1
     [[ "$out" == *"命中 1 个仓库"* && "$out" == *"updated +1 commits"* ]] || { print -r -- "$out"; exit 1; }
     out=$(gpall -n 2 "$2") || exit 1
@@ -859,7 +886,7 @@ setsid --wait zsh -f -c '
     alias gnuke="false"
     source "$1"
     [[ "$(whence -w gnuke)" == "gnuke: function" ]] || exit 1
-' _ "$u/.config/zsh/alias.zsh" "$tmp/repo" "$tmp/producer"
+' _ "$u/.config/zsh/functions.zsh" "$tmp/repo" "$tmp/producer" "$u/.config/zsh/gpall.zsh"
 
 echo '[7] Neovim, GDB and tmux configuration'
 cat >"$tmp/nvim-check.lua" <<'LUA'

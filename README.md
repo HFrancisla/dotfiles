@@ -56,7 +56,7 @@ AGY 的 `agy`、`agy1`、`agy2` 默认使用 `--dangerously-skip-permissions` �
 
 Mermaid 暂时设置了 70 天最小发布时间，以避开当前较新的 Puppeteer 依赖图触发 aube no-downgrade 信任策略的问题；只有确认新的依赖图无需例外即可通过后再移除该限制。
 
-Zsh 自定义函数与 alias 集中在 `alias.zsh.tmpl` 和 `dot_zshrc`，仅较长的 Git 批量更新函数单独放在 `gpall.zsh`。`proxy [host] [port]` 支持 WSL 自动识别 NAT/mirrored 网络、显式地址及端口，并保留本地服务的代理排除项；`unproxy` 取消代理。Docker 的 `dprune` 不再默认清理 volumes，仅使用现代 Compose 子命令。
+Zsh 的 `dot_zshrc` 负责交互环境与模块加载，`alias.zsh` 定义纯 alias，`functions.zsh.tmpl` 管理通用函数及平台相关逻辑，`agy.zsh` 和 `gpall.zsh` 分别管理 AGY 与 Git 批量更新。文件列表使用 `ls` / `l`（简洁列表）、`ll`（详细列表）、`la`（详细列表含隐藏文件）、`lt`（两层目录树）；`cat` 保持原生语义，使用 `bat` 高亮阅读。`proxy [host] [port]` 支持 WSL 自动识别 NAT/mirrored 网络、显式地址及端口，并保留本地服务的代理排除项；`unproxy` 取消代理。Docker 的 `dprune` 不再默认清理 volumes，仅使用现代 Compose 子命令。
 
 ## 验证
 

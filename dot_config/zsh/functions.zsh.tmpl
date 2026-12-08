@@ -1,34 +1,3 @@
-# 基础
-alias vim="nvim"
-alias zshcfg="chezmoi edit ~/.config/zsh/.zshrc"
-alias aliascfg="chezmoi edit ~/.config/zsh/alias.zsh"
-# 以全新的 Zsh 进程加载 .zshenv 与 .zshrc，避免重复注册插件 hooks。
-alias reload='exec env -u ZDOTDIR zsh'
-
-alias ls="eza --classify --icons=always --color-scale --group-directories-first --time-style iso"
-alias ll="ls --long --header --links --group"
-alias la="ls -a"
-alias cat="bat --paging=never"
-alias grep="grep --color=auto"
-
-alias -s {txt,md,json,yaml,yml,conf,ini}="$EDITOR"
-alias -s {c,cpp,py,js,ts,go,java,html,css}="$EDITOR"
-alias -s zip="unzip -l"
-alias -s {tar,tgz}="tar -tvf"
-
-# 包管理
-if command -v pacman &> /dev/null; then
-    alias pacin='sudo pacman -S --needed'
-    alias pacup='sudo pacman -Syu'
-fi
-
-if command -v yay &> /dev/null; then
-    # AUR 构建固定使用系统工具链。
-    alias yay='PATH=/usr/bin:$PATH yay'
-    alias makepkg='PATH=/usr/bin:$PATH makepkg'
-    alias yayin='yay -S --needed'
-fi
-
 # 系统更新：不同管理器独立执行，最终返回失败状态。
 sysup() (
     emulate -L zsh
@@ -100,8 +69,6 @@ mrun() {
 }
 
 # Git
-alias gcl1="git clone --depth=1"
-alias gundo="git reset HEAD~1 --mixed"
 # 先展示影响范围，必须明确确认；不删除 ignored 文件。
 unalias gnuke 2>/dev/null || true
 gnuke() {
@@ -113,7 +80,6 @@ gnuke() {
     print
     git -C "$root" reset --hard && git -C "$root" clean -df
 }
-alias gtree="git log --graph --abbrev-commit --decorate --format=format:'%C(bold blue)%h%C(reset) - %C(bold green)(%ar)%C(reset) %C(white)%s%C(reset) %C(dim white)- %an%C(reset)%C(bold yellow)%d%C(reset)' --all"
 
 fgb() {
   local branch
@@ -131,8 +97,6 @@ fgb() {
 }
 
 # Python
-alias ur='uv run'
-
 uvact() {
     local dir="$PWD"
     while [[ "$dir" != "/" ]]; do
@@ -148,10 +112,6 @@ uvact() {
 
 # Docker
 if command -v docker &> /dev/null; then
-    alias dps="docker ps --format 'table {{ "{{.ID}}" }}\t{{ "{{.Names}}" }}\t{{ "{{.Status}}" }}\t{{ "{{.Image}}" }}'"
-    alias dstopall='docker ps -q | xargs -r docker stop'
-    alias dprune="docker system prune -a"
-
     fdex() {
         local container
         container=$(docker ps --format '{{ "{{.Names}}" }}' | fzf --height 40% --reverse --prompt="Select container: ")
@@ -159,13 +119,6 @@ if command -v docker &> /dev/null; then
             docker exec -it "$container" bash || docker exec -it "$container" sh
         fi
     }
-fi
-
-if command -v docker &>/dev/null && docker compose version &>/dev/null; then
-    alias dco="docker compose"
-    alias dcup="docker compose up -d"
-    alias dcdn="docker compose down"
-    alias dclg="docker compose logs -f"
 fi
 
 # 文件导航
@@ -176,51 +129,92 @@ cdf() {
     cd "$(dirname "$file")"
 }
 
-# Git 批量更新
-source "${${(%):-%x}:A:h}/gpall.zsh"
-
-# AGY
-# 默认自动批准工具权限。
-# Profile 只隔离配置和凭据，不限制文件访问。
-unalias agy agy1 agy2 2>/dev/null || true
-
-agy() {
-    command agy --dangerously-skip-permissions "$@"
+rfv() {
+  local RELOAD='reload:rg --column --color=always --smart-case {q} || :'
+  local OPENER='if [[ $FZF_SELECT_COUNT -eq 0 ]]; then
+                  nvim {1} +{2}
+                else
+                  nvim +cw -q {+f}
+                fi'
+  fzf --disabled --ansi --multi \
+      --bind "start:$RELOAD" --bind "change:$RELOAD" \
+      --bind "enter:become:$OPENER" \
+      --bind "ctrl-o:execute:$OPENER" \
+      --bind 'alt-a:select-all,alt-d:deselect-all,ctrl-/:toggle-preview' \
+      --delimiter : \
+      --preview "bat --style=full --color=always --highlight-line {2} {1}" \
+      --preview-window '~4,+{2}+4/3,<80(up)' \
+      --query "$*"
 }
 
-_agy_profile() {
-    local profile_name="$1"
-    shift
-    local agy_bin profile_dir
-    agy_bin="$(whence -p agy)" || {
-        print -u2 -- "未找到 AGY，请先安装 agy"
-        return 127
-    }
-    command -v bwrap >/dev/null 2>&1 || {
-        print -u2 -- "未找到 Bubblewrap，请先安装 bubblewrap"
-        return 127
-    }
-    profile_dir="$HOME/.agy-profiles/$profile_name/.gemini"
-
-    (
-        umask 077
-        mkdir -p -- "$profile_dir" "$HOME/.gemini" || exit 1
-        unset GEMINI_HOME GEMINI_API_KEY AGY_ADC_AUTH
-
-        command bwrap \
-            --bind / / \
-            --dev-bind /dev /dev \
-            --bind "$profile_dir" "$HOME/.gemini" \
-            --unsetenv DBUS_SESSION_BUS_ADDRESS \
-            --chdir "$PWD" \
-            -- "$agy_bin" --dangerously-skip-permissions "$@"
-    )
+y() {
+    local tmp cwd yazi_status
+    tmp="$(mktemp -t "yazi-cwd.XXXXXX")" || return
+    command yazi "$@" --cwd-file="$tmp"
+    yazi_status=$?
+    cwd="$(command cat -- "$tmp" 2>/dev/null)"
+    command rm -f -- "$tmp"
+    if [ -n "$cwd" ] && [ "$cwd" != "$PWD" ] && [ -d "$cwd" ]; then
+        builtin cd -- "$cwd"
+    fi
+    return "$yazi_status"
 }
 
-agy1() {
-    _agy_profile account1 "$@"
+# WSL mirrored 使用回环，NAT 使用默认网关；也可显式传入地址。
+proxy() {
+    local host_ip="${1:-}" mode port="${2:-7890}"
+    if (( $# > 2 )) || [[ "$port" != <-> ]] || (( port < 1 || port > 65535 )); then
+        print -u2 "Usage: proxy [host] [port]"; return 2
+    fi
+    if [[ -z "$host_ip" ]]; then
+        if command grep -qiE '(Microsoft|WSL)' /proc/version 2>/dev/null; then
+            mode=$(wslinfo --networking-mode 2>/dev/null) || mode=unknown
+            case "$mode" in
+                mirrored) host_ip=127.0.0.1 ;;
+                nat|virtioproxy|unknown)
+                    host_ip=$(ip -4 route show default | awk '$1 == "default" && $2 == "via" {print $3; exit}')
+                    ;;
+                *) print -u2 "无法自动识别 WSL 网络模式: $mode，请使用 proxy <host>"; return 1 ;;
+            esac
+        else
+            host_ip=127.0.0.1
+        fi
+    fi
+    if [[ -z "$host_ip" || "$host_ip" == *[[:space:]/]* ]]; then
+        print -u2 "无法确定代理地址，请使用 proxy <host>"
+        return 1
+    fi
+    export http_proxy="http://${host_ip}:${port}" https_proxy="http://${host_ip}:${port}"
+    export all_proxy="socks5h://${host_ip}:${port}"
+    # Preserve explicit exclusions and always bypass local services.
+    local exclusions="${no_proxy:-${NO_PROXY:-}}"
+    local item
+    for item in localhost 127.0.0.1 ::1; do
+        [[ ",$exclusions," == *",$item,"* ]] || exclusions="${exclusions:+$exclusions,}$item"
+    done
+    export no_proxy="$exclusions" NO_PROXY="$exclusions"
+    export HTTP_PROXY="$http_proxy" HTTPS_PROXY="$https_proxy" ALL_PROXY="$all_proxy"
+    print -r -- "Proxy has been set to: ${host_ip}:${port}"
 }
 
-agy2() {
-    _agy_profile account2 "$@"
+unproxy() {
+    unset https_proxy http_proxy all_proxy HTTPS_PROXY HTTP_PROXY ALL_PROXY
+    print -r -- "Proxies have been unset."
+}
+
+conda-mirror() {
+  local mirror_dir="${XDG_CONFIG_HOME:-$HOME/.config}/conda"
+  case "$1" in
+    nju)   export CONDARC="$mirror_dir/.condarc_nju"   ;;
+    tsing) export CONDARC="$mirror_dir/.condarc_tsing" ;;
+    off)   unset CONDARC; echo "CONDARC unset (using default ~/.condarc)"; return ;;
+    *)
+      echo "Usage: conda-mirror <nju|tsing|off>"
+      echo "  nju   - 南京大学镜像"
+      echo "  tsing - 清华大学镜像"
+      echo "  off   - 取消, 使用默认 ~/.condarc"
+      [ -n "$CONDARC" ] && echo "Current: $CONDARC" || echo "Current: (default)"
+      return ;;
+  esac
+  echo "CONDARC set to: $CONDARC"
 }
