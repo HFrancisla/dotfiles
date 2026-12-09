@@ -57,7 +57,3 @@ AGY 的 `agy`、`agy1`、`agy2` 默认使用 `--dangerously-skip-permissions` �
 Mermaid 暂时设置了 70 天最小发布时间，以避开当前较新的 Puppeteer 依赖图触发 aube no-downgrade 信任策略的问题；只有确认新的依赖图无需例外即可通过后再移除该限制。
 
 Zsh 的 `dot_zshrc` 负责交互环境与模块加载，`alias.zsh` 定义纯 alias，`functions.zsh.tmpl` 管理通用函数及平台相关逻辑，`agy.zsh` 和 `gpall.zsh` 分别管理 AGY 与 Git 批量更新。文件列表使用 `ls` / `l`（简洁列表）、`ll`（详细列表）、`la`（详细列表含隐藏文件）、`lt`（两层目录树）；`cat` 保持原生语义，使用 `bat` 高亮阅读。`proxy [host] [port]` 支持 WSL 自动识别 NAT/mirrored 网络、显式地址及端口，并保留本地服务的代理排除项；`unproxy` 取消代理。Docker 的 `dprune` 不再默认清理 volumes，仅使用现代 Compose 子命令。
-
-## 验证
-
-执行 `bash scripts/check/all.sh`，按静态检查、bootstrap 行为、配置渲染、数据库、GPU、Zsh、应用配置七组运行回归。统一 Shell 测试入口与 Python 安装行为测试保留原有验证覆盖，并模拟更新阶段失败。mise 部分在隔离的空安装目录执行原生锁校验及锁定安装预检，不依赖本机已安装的工具。检查过程不需要 root，不安装软件包，也不操作硬件。桌面驱动、Wayland、音频和 Kanata 仍需在目标 Arch 机器上做最终实机验证。
